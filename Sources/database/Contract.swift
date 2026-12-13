@@ -5,6 +5,7 @@
 // Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.
 // Invariant: Values are always bindings; Database never writes a value into the SQL text.
 // Invariant: Two Database values over different drivers never share a transaction.
+// Invariant: Nested transactions in concurrent child tasks of one transaction never remove each other's savepoints.
 
 import LaraswiftClock
 import LaraswiftHttp
@@ -62,6 +63,7 @@ public struct DatabaseError: Error, Equatable, CustomStringConvertible, Sendable
 //   inTransaction: var Database.inTransaction: Bool
 //   requestDB: var Request.db: Database
 //   errorDescription: var DatabaseError.description: String
+//   driver: var Database.driver: any DatabaseDriver
 
 /// Compile-time check: Implementation.swift must define every API entry with the specified signature.
 @available(*, deprecated, message: "compile-time check only")
@@ -79,4 +81,5 @@ private func __assertImplementation() {
     let _: KeyPath<Database, Bool> = \Database.inTransaction
     let _: KeyPath<Request, Database> = \Request.db
     let _: KeyPath<DatabaseError, String> = \DatabaseError.description
+    let _: KeyPath<Database, any DatabaseDriver> = \Database.driver
 }

@@ -140,3 +140,48 @@ Modules: schema, (example app)
 - schema: CREATE TABLE writes the foreign keys after all columns. SQLite rejects a column after a table constraint, so a column after foreignId().constrained() failed. The crud and validation flows found this bug. The fix is in the implementation; the contract does not change.
 - Example app: the ExampleApp target depends on the database modules directly (blueprint config extraTargets). The Laraswift umbrella does not re-export them, so an app without a database does not build the drivers.
 - Known limits for later: Query.having always quotes the name, so a select alias in HAVING works on SQLite only (needs a havingRaw contract change); a boot against an unreachable Postgres returns after about 10 seconds (the check times out after 5 seconds, and the pool shutdown waits for the PostgresNIO connect timeout); SQLite execute runs 2 extra queries to count changed rows.
+
+## D-018 · 2026-12-13 · Reopen sql
+Modules: sql
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-019 · 2026-12-13 · Reopen database
+Modules: database
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-020 · 2026-12-13 · Reopen postgres-driver
+Modules: postgres-driver
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-021 · 2026-12-13 · Reopen query
+Modules: query
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-022 · 2026-12-13 · Reopen models
+Modules: models
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-023 · 2026-12-13 · Reopen migrations
+Modules: migrations
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-024 · 2026-12-13 · Reopen kernel
+Modules: kernel
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-025 · 2026-12-13 · Reopen database-package
+Modules: database-package
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-026 · 2026-12-13 · Reopen schema
+Modules: schema
+Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
+Decision: contract reopened for change (af reopen); details follow when it is approved again

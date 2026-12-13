@@ -1196,3 +1196,12 @@ struct ShutdownContract {
         #expect(mainEvents.all == ["start:pool", "cancelled:pool", "finished:pool"])
     }
 }
+
+@Suite("kernel.bootStep")
+struct BootStepContract {
+    @Test("runs after every check, in registration order, and only when boot has no other problem", .disabled("todo"))
+    func runsAfterEveryCheckInRegistrationOrderAndOnlyWhenBootHasNoOt() async throws {}
+
+    @Test("its problems fail the boot like check problems", .disabled("todo"))
+    func itsProblemsFailTheBootLikeCheckProblems() async throws {}
+}

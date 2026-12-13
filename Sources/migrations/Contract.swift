@@ -32,10 +32,12 @@ public struct MigrationStatus: Sendable, Equatable {
 public struct MigrationError: Error, Equatable, CustomStringConvertible, Sendable {
     public var migration: String
     public var message: String
+    public var completed: [String]
 
-    public init(migration: String, message: String) {
+    public init(migration: String, message: String, completed: [String] = []) {
         self.migration = migration
         self.message = message
+        self.completed = completed
     }
 }
 

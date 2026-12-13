@@ -3008,13 +3008,25 @@
             "a second call returns at once",
             "serve() calls it after a graceful shutdown, and App.main calls it after the command or the server ends"
           ]
+        },
+        {
+          "name": "bootStep",
+          "signature": "Registrar.bootStep(_ name: String, _ step: @escaping @Sendable (App) async -> [String])",
+          "doc": "Registers a boot step that changes state (for example migrations).",
+          "behaviors": [
+            "runs after every check, in registration order, and only when boot has no other problem",
+            "its problems fail the boot like check problems"
+          ]
         }
       ],
       "acknowledge": {
         "api-size": "The registrar hooks are the extension surface that Options and packages share (requirements item 11), and App is the one run-time composition."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "a62898b166d5"
+      "approvedHash": "a067bf0d75aa",
+      "invariants": [
+        "An App that is not shut down does not keep itself alive: the App does not hold a strong reference to itself."
+      ]
     },
     {
       "id": "test-harness",
@@ -3494,7 +3506,7 @@
           "signature": "SQLDialect.compile(_ statement: SQLStatement) throws(SQLError) -> SQLStatement",
           "doc": "Turns SQL with ? placeholders into the dialect form.",
           "behaviors": [
-            "replaces each ? with placeholder(n) in order, but not a ? inside a quoted string or a quoted name",
+            "replaces each ? with placeholder(n) in order, but not a ? inside a quoted string, a quoted name, a -- or /* */ comment, or (postgres) a $tag$…$tag$ string or an E'…' string with backslash escapes",
             "throws SQLError.bindingCount when the number of ? differs from the number of bindings",
             "on sqlite stores values as: date → ISO 8601 UTC text with 6 fraction digits (2026-12-13T10:00:00.000000Z), uuid → lowercase text, decimal → text, bool → int 0 or 1, json → text",
             "on postgres keeps every value unchanged"
@@ -3545,7 +3557,8 @@
             "decodes Date from date, from ISO 8601 text with or without fractions, from \"YYYY-MM-DD HH:MM:SS\" and \"YYYY-MM-DD\" text (UTC), and from int or double Unix seconds",
             "decodes UUID from uuid or text, Decimal from decimal, text, int or double, Bool from bool or int 0/1, and Int from int",
             "decodes a nested Decodable, array or dictionary property from json or JSON text",
-            "gives nil for an optional property whose column is null or missing, and throws SQLError.decoding(column:message:) for a non-optional one or a value of the wrong kind"
+            "gives nil for an optional property whose column is null or missing, and throws SQLError.decoding(column:message:) for a non-optional one or a value of the wrong kind",
+            "rejects date text with a day that the month does not have (2023-02-30, 2023-02-29) with SQLError.decoding, and names the column in every decoding error, also for an enum with an unknown raw value"
           ],
           "throws": [
             "SQLError"
@@ -3576,7 +3589,7 @@
         "api-size": "One cohesive value layer: the SQLConvertible conformances of the 8 basic types, the dialect, row decoding and column encoding."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "645a42d4659c"
+      "approvedHash": "c179d33f6d45"
     },
     {
       "id": "database",
@@ -3713,8 +3726,10 @@
           "behaviors": [
             "runs dialect.beginTransaction, the body and COMMIT on one connection, and returns the value of the body",
             "runs ROLLBACK and rethrows the error when the body throws",
-            "a nested call runs SAVEPOINT sp1 and RELEASE SAVEPOINT sp1 (sp2 for the next level), and ROLLBACK TO SAVEPOINT sp1 when its body throws; the outer transaction continues",
-            "inside the body, every Database over the same driver (also request.db) uses the transaction connection (task-local), so it sees the uncommitted rows and cannot wait for a second connection"
+            "a nested call runs SAVEPOINT spN and RELEASE SAVEPOINT spN, and ROLLBACK TO SAVEPOINT spN when its body throws, with a new N for each savepoint in the transaction (sp1, sp2, …); the outer transaction continues",
+            "inside the body, every Database over the same driver (also request.db) uses the transaction connection (task-local), so it sees the uncommitted rows and cannot wait for a second connection",
+            "runs COMMIT and ROLLBACK also when the task is cancelled, so a cancelled task never leaves the connection inside a transaction",
+            "after COMMIT or ROLLBACK the scope is closed: a task that the body started and that runs later uses a new connection outside the transaction, and inTransaction is false there"
           ],
           "throws": [
             "DatabaseError"
@@ -3727,7 +3742,8 @@
           "behaviors": [
             "inside a transaction, runs the callback after the outermost COMMIT, in registration order",
             "drops the callback when the outermost transaction rolls back, or when the savepoint in which it was registered rolls back",
-            "outside a transaction, runs the callback at once"
+            "outside a transaction, runs the callback at once",
+            "runs the callback at once when the scope where it was registered is already closed"
           ]
         },
         {
@@ -3754,17 +3770,26 @@
           "behaviors": [
             "returns the message, and \" (SQL: …)\" when sql is set"
           ]
+        },
+        {
+          "name": "driver",
+          "signature": "var Database.driver: any DatabaseDriver",
+          "doc": "The driver of this database.",
+          "behaviors": [
+            "returns the driver given to init"
+          ]
         }
       ],
       "invariants": [
         "Values are always bindings; Database never writes a value into the SQL text.",
-        "Two Database values over different drivers never share a transaction."
+        "Two Database values over different drivers never share a transaction.",
+        "Nested transactions in concurrent child tasks of one transaction never remove each other's savepoints."
       ],
       "acknowledge": {
         "api-size": "The raw SQL surface (select, selectOne, rows, scalar, execute) plus transactions; each is one Laravel DB facade call."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "46385a869808"
+      "approvedHash": "f3c4e142ecd1"
     },
     {
       "id": "postgres-driver",
@@ -3794,7 +3819,7 @@
           "signature": "PostgresDriver.init(url: String, poolSize: Int, logger: Logger) throws(DatabaseError)",
           "doc": "A driver for a postgres:// URL.",
           "behaviors": [
-            "accepts postgres:// and postgresql:// URLs with user, password (percent-decoded), host, port (default 5432) and the database name as the path",
+            "accepts postgres:// and postgresql:// URLs with user, password (percent-decoded), host, port (default 5432) and the database name as the path; an IPv6 host is written in brackets ([::1])",
             "reads the sslmode query value: disable (default), require or verify-full",
             "throws DatabaseError (kind configuration) for another scheme, a missing host, user or database, a bad port, an unknown sslmode or a poolSize below 1",
             "does not connect"
@@ -3826,9 +3851,10 @@
           "doc": "Leases one pool connection for the body.",
           "behaviors": [
             "gives the body one connection and returns it to the pool afterwards, also when the body throws",
-            "binds int as int8, double as float8, string as text, bool, date as timestamptz, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL",
+            "binds int as int8, double as float8, string with no type (the server infers it, so \"1\" works with a bigint column), bool, date as timestamptz rounded to the microsecond, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL",
             "reads int2/int4/int8 as .int, float4/float8 as .double, numeric as .decimal, text/varchar/char/name as .string, bool, timestamp/timestamptz/date as .date, uuid, bytea as .bytes, json/jsonb as .json, and any other type as .string",
-            "throws DatabaseError with kind connection when it cannot connect, constraint for SQLSTATE class 23, and query for other server errors, with the server message and the SQL"
+            "throws DatabaseError with kind connection when it cannot connect, constraint for SQLSTATE class 23, and query for other server errors, with the server message and the SQL",
+            "throws SQLError.encoding for a NaN decimal binding; it never stops the process"
           ],
           "throws": [
             "DatabaseError"
@@ -3837,7 +3863,7 @@
       ],
       "notes": "Integration tests run only when DATABASE_TEST_URL is set (Docker Postgres); without it they are skipped, so the normal test run needs no Docker.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "d76dc94a15c7"
+      "approvedHash": "4250d5885fa4"
     },
     {
       "id": "sqlite-driver",
@@ -4312,7 +4338,8 @@
           "doc": "Updates the matching rows.",
           "behaviors": [
             "applies the where conditions and returns the changed row count",
-            "a nil value sets NULL"
+            "a nil value sets NULL",
+            "with limit, offset, orderBy or a join, changes only the rows that the same SELECT would return (WHERE \"id\" IN (SELECT \"id\" …)), also for increment and decrement"
           ],
           "throws": [
             "SQLError",
@@ -4325,7 +4352,8 @@
           "doc": "Deletes the matching rows.",
           "behaviors": [
             "applies the where conditions and returns the deleted row count",
-            "without a condition deletes every row"
+            "without a condition deletes every row",
+            "with limit, offset, orderBy or a join, changes only the rows that the same SELECT would return (WHERE \"id\" IN (SELECT \"id\" …)), also for increment and decrement"
           ],
           "throws": [
             "SQLError",
@@ -4416,7 +4444,7 @@
         "api-size": "Laravel's query builder is one cohesive surface: the clauses, the reads, the aggregates, the writes and pagination of one query type."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "29a2a2298a53"
+      "approvedHash": "1f688ce4036c"
     },
     {
       "id": "models",
@@ -4569,7 +4597,7 @@
           "signature": "static Model.loadHasMany<C: Model>(_ type: C.Type, foreignKey: String, for parents: [Self], _ db: Database) async throws -> [Int: [C]]",
           "doc": "The children of many parents in one query.",
           "behaviors": [
-            "runs one query with whereIn on the parent ids",
+            "runs one query for each 10,000 keys with whereIn on the parent ids",
             "returns an entry for every parent id; it is empty when the parent has no child",
             "runs no query for an empty list"
           ],
@@ -4583,7 +4611,7 @@
           "signature": "static Model.loadBelongsTo<P: Model>(_ type: P.Type, foreignKey: String, for children: [Self], _ db: Database) async throws -> [Int: P]",
           "doc": "The parents of many children in one query.",
           "behaviors": [
-            "runs one query with whereIn on the distinct foreign keys and returns the parents by id",
+            "runs one query for each 10,000 keys with whereIn on the distinct foreign keys and returns the parents by id",
             "runs no query when no child has a foreign key"
           ],
           "throws": [
@@ -4593,14 +4621,14 @@
         }
       ],
       "invariants": [
-        "Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries."
+        "Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries, and the loaders run one query for each 10,000 keys."
       ],
       "acknowledge": {
         "api-size": "The model surface: the table, lookups, writes and the two relation kinds (one model and many models)."
       },
       "notes": "No macro (D-011). Relations are not stored on the struct: loadHasMany and loadBelongsTo return dictionaries by id, which a handler puts into view data or a response type.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "c0aea6c07923"
+      "approvedHash": "dc12053dc480"
     },
     {
       "id": "schema",
@@ -4923,7 +4951,8 @@
           "signature": "ColumnDefinition.defaultValue(_ value: any SQLConvertible) -> ColumnDefinition",
           "doc": "Sets a default.",
           "behaviors": [
-            "writes DEFAULT with the value as a SQL literal in the dialect storage form (strings quoted, quotes doubled)"
+            "writes DEFAULT with the value as a SQL literal in the dialect storage form (strings quoted, quotes doubled)",
+            "throws SchemaError.unsupported when the table is created or changed with a Double default that is not finite (nan or infinity)"
           ]
         },
         {
@@ -4967,7 +4996,7 @@
       },
       "notes": "The column and index methods of TableBlueprint and ColumnDefinition are @discardableResult in the implementation, so a migration can ignore the return value.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "d1679e1c122a"
+      "approvedHash": "19e51cb917ce"
     },
     {
       "id": "migrations",
@@ -4993,7 +5022,7 @@
         },
         {
           "name": "MigrationError",
-          "definition": "struct: Error, Equatable, CustomStringConvertible { migration: String, message: String }",
+          "definition": "struct: Error, Equatable, CustomStringConvertible { migration: String, message: String, completed: [String] = [] }",
           "doc": "A migration that failed."
         },
         {
@@ -5028,7 +5057,7 @@
             "creates the migrations table (id, migration, batch) when it is missing",
             "runs each pending migration in name order in its own transaction, records its name with one batch number for the whole run (the highest batch + 1), and returns the names that ran",
             "takes a lock in each transaction (pg_advisory_xact_lock on postgres; BEGIN IMMEDIATE on sqlite) and checks again that the migration did not run, so two processes never run one migration twice",
-            "when a migration throws, rolls back that migration, keeps the earlier ones and throws MigrationError(migration:message:)",
+            "when a migration throws, rolls back that migration, keeps the earlier ones and throws MigrationError(migration:message:completed:) with the names that committed in this run",
             "returns an empty list when nothing is pending"
           ],
           "throws": [
@@ -5073,7 +5102,7 @@
         "A migration name is recorded only when its transaction commits."
       ],
       "approvedAt": "2026-12-13",
-      "approvedHash": "afee32164f47"
+      "approvedHash": "b583926b1723"
     },
     {
       "id": "database-validation",
@@ -5174,8 +5203,8 @@
           "behaviors": [
             "registers the driver from DATABASE_URL: postgres:// and postgresql:// give PostgresDriver (pool size DB_POOL_SIZE, 1 to 100, default 10), sqlite: gives SQLiteDriver",
             "reports \"DATABASE_URL is not set.\", \"DATABASE_URL must start with postgres://, postgresql:// or sqlite:.\", an invalid DB_POOL_SIZE and the driver configuration message as boot problems",
-            "registers the Database service over the driver and the app WallClock, and a background task that runs driver.run()",
-            "registers the check \"database\": it reports the migrator problems and \"Database: cannot connect: <message>\" when SELECT 1 fails, and when DB_MIGRATE is auto it runs the pending migrations and reports a MigrationError as a problem",
+            "registers the Database service over the driver and the app WallClock, and a background task that runs the driver of the resolved Database service (so an override of Database gets its driver run)",
+            "registers the check \"database\": it reports the migrator problems and \"Database: cannot connect: <message>\" when SELECT 1 fails; when DB_MIGRATE is auto, a boot step (Registrar.bootStep) runs the pending migrations only when boot has no other problem, and reports a MigrationError as a problem",
             "registers the commands migrate, migrate:status and migrate:fresh {--force}"
           ]
         },
@@ -5190,12 +5219,12 @@
         }
       ],
       "invariants": [
-        "migrate prints \"Migrated: <name>\" for each migration or \"Nothing to migrate.\", and returns 1 with the error text on a MigrationError.",
+        "migrate prints \"Migrated: <name>\" for each migration or \"Nothing to migrate.\"; on a MigrationError it prints \"Migrated: <name>\" for each completed one, then returns 1 with the error text.",
         "migrate:status prints a table with the columns Migration, Ran? (Yes or Pending) and Batch.",
         "migrate:fresh returns 1 with \"Refused: APP_ENV is production. Use --force.\" when APP_ENV is production and --force is not given; otherwise it prints \"Dropped all tables.\" and the migrated names."
       ],
       "approvedAt": "2026-12-13",
-      "approvedHash": "782eaca6ca7a",
+      "approvedHash": "444b48d7eeca",
       "packages": [
         "github.com/apple/swift-log"
       ]

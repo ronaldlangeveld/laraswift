@@ -116,3 +116,10 @@ func withoutBody(_ response: Response) -> Response {
     }
     return copy
 }
+
+extension Registrar {
+    /// Registers a boot step that changes state (for example migrations).
+    public func bootStep(_ name: String, _ step: @escaping @Sendable (App) async -> [String]) {
+        fatalError("NOT_IMPLEMENTED: kernel.bootStep")
+    }
+}

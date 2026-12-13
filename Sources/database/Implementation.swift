@@ -5,7 +5,8 @@ import LaraswiftSql
 
 /// The database of an app: raw SQL and transactions over one driver.
 public struct Database: Sendable {
-    private let driver: any DatabaseDriver
+    /// The driver of this database.
+    public let driver: any DatabaseDriver
 
     /// The clock for timestamps.
     public let clock: any WallClock

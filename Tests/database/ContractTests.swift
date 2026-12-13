@@ -674,3 +674,9 @@ struct Invariants {
         #expect(second.recorder.leases == 2)
     }
 }
+
+@Suite("database.driver")
+struct DriverContract {
+    @Test("returns the driver given to init", .disabled("todo"))
+    func returnsTheDriverGivenToInit() async throws {}
+}

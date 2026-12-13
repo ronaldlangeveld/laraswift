@@ -3,7 +3,7 @@
 //
 // Module: models (core)
 // Maps Codable structs to tables with the Model protocol: find, create, save, delete, timestamps, and explicit belongsTo and hasMany loading.
-// Invariant: Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries.
+// Invariant: Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries, and the loaders run one query for each 10,000 keys.
 
 import Foundation
 import LaraswiftClock

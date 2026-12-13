@@ -3,6 +3,7 @@
 //
 // Module: kernel (kernel)
 // Builds the app from Options and packages (env, config, services, routes, middleware groups, views, commands), runs the startup checks, serves requests on Hummingbird with graceful shutdown, and runs console commands.
+// Invariant: An App that is not shut down does not keep itself alive: the App does not hold a strong reference to itself.
 
 import LaraswiftClock
 import LaraswiftConfig
@@ -107,6 +108,7 @@ public struct BootError: Error, Equatable, Sendable {
 //   requestApp: var Request.app: App
 //   background: Registrar.background(_ name: String, _ run: @escaping @Sendable (App) async throws -> Void)
 //   shutdown: App.shutdown() async
+//   bootStep: Registrar.bootStep(_ name: String, _ step: @escaping @Sendable (App) async -> [String])
 
 /// Compile-time check: Implementation.swift must define every API entry with the specified signature.
 @available(*, deprecated, message: "compile-time check only")
@@ -135,4 +137,5 @@ private func __assertImplementation() {
     let _: KeyPath<Request, App> = \Request.app
     let _: (Registrar) -> (String, @escaping @Sendable (App) async throws -> Void) -> Void = Registrar.background(_:_:)
     let _: (App) -> () async -> Void = App.shutdown
+    let _: (Registrar) -> (String, @escaping @Sendable (App) async -> [String]) -> Void = Registrar.bootStep(_:_:)
 }
