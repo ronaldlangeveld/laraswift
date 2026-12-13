@@ -101,3 +101,7 @@ Modules: kernel, test-harness, leaf-views
 - test-harness: reopened to add dependsOn encryption. The harness makes a new APP_KEY for each test app with EncryptionKey.generate(), and needs no random-number code of its own.
 - test-harness: the harness adds a small private SessionProbe middleware to the web group, so the session asserts can read the session from the store. route:list of a TestApp shows it.
 - leaf-views: allowSideEffects is true, because reading template files is the job of this module.
+
+## D-011 · 2026-12-13 · Iteration 2 shape
+Modules: (iteration 2)
+Decision (user, 2026-12-13): iteration 2 is split into 2a (database) and 2b (auth). Models are Codable structs with a small Model protocol and string column names; no @Model macro now (a macro and KeyPath queries can come later). The drivers are Postgres and SQLite; MySQL stays in "Later". Password reset, email verification and the remember-me cookie stay out of iteration 2.
