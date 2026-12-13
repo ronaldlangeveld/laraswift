@@ -5,10 +5,13 @@
 // Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.
 
 import LaraswiftClock
+import LaraswiftDatabase
 import LaraswiftEncryption
 import LaraswiftHttp
 import LaraswiftKernel
+import LaraswiftQuery
 import LaraswiftSession
+import LaraswiftSql
 import LaraswiftViews
 
 /// An app for one test, with an in-process client that keeps cookies.
@@ -48,6 +51,11 @@ public struct TestFailure: Error, Equatable, CustomStringConvertible, Sendable {
 //   assertViewHas: TestResponse.assertViewHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse
 //   assertHeader: TestResponse.assertHeader(_ name: String, _ value: String) throws(TestFailure) -> TestResponse
 //   assertSessionHas: TestResponse.assertSessionHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse
+//   testDB: var TestApp.db: Database
+//   assertDatabaseHas: TestApp.assertDatabaseHas(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)
+//   assertDatabaseMissing: TestApp.assertDatabaseMissing(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)
+//   assertDatabaseCount: TestApp.assertDatabaseCount(_ table: String, _ count: Int) async throws(TestFailure)
+//   testShutdown: TestApp.shutdown() async
 
 /// Compile-time check: Implementation.swift must define every API entry with the specified signature.
 @available(*, deprecated, message: "compile-time check only")
@@ -73,4 +81,9 @@ private func __assertImplementation() {
     let _: (TestResponse) -> (String, JSONValue) throws(TestFailure) -> TestResponse = TestResponse.assertViewHas(_:_:)
     let _: (TestResponse) -> (String, String) throws(TestFailure) -> TestResponse = TestResponse.assertHeader(_:_:)
     let _: (TestResponse) -> (String, JSONValue) throws(TestFailure) -> TestResponse = TestResponse.assertSessionHas(_:_:)
+    let _: KeyPath<TestApp, Database> = \TestApp.db
+    let _: (TestApp) -> (String, [String: (any SQLConvertible)?]) async throws(TestFailure) -> Void = TestApp.assertDatabaseHas(_:_:)
+    let _: (TestApp) -> (String, [String: (any SQLConvertible)?]) async throws(TestFailure) -> Void = TestApp.assertDatabaseMissing(_:_:)
+    let _: (TestApp) -> (String, Int) async throws(TestFailure) -> Void = TestApp.assertDatabaseCount(_:_:)
+    let _: (TestApp) -> () async -> Void = TestApp.shutdown
 }

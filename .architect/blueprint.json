@@ -1475,7 +1475,7 @@
       "id": "validation",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Validates request input against Laravel-style rules for each field and returns field-keyed error messages.",
       "dependsOn": [
         "http"
@@ -1707,7 +1707,7 @@
       },
       "notes": "Rules use field paths, not KeyPaths: Laravel rules check the raw input before decoding (required, confirmed and nullable look at input that the decoded type does not keep). Changed from requirements.md item 7.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "d4f3442cccaf"
+      "approvedHash": "877e300bd36a"
     },
     {
       "id": "views",
@@ -1834,7 +1834,7 @@
           "signature": "standardViewHelpers() -> [String: ViewHelper]",
           "doc": "The built-in helpers.",
           "behaviors": [
-            "csrfField() returns html <input type=\"hidden\" name=\"_token\" value=\"\u2026\"> and csrfToken() returns the token",
+            "csrfField() returns html <input type=\"hidden\" name=\"_token\" value=\"…\"> and csrfToken() returns the token",
             "method(\"PUT\") returns html <input type=\"hidden\" name=\"_method\" value=\"PUT\">",
             "old(\"name\") and old(\"name\", default) return the old input value or the default",
             "error(\"email\") returns the first error message or null, and errors(\"email\") returns all messages of the field",
@@ -2554,7 +2554,7 @@
             "returns the first non-nil result of the custom renderers",
             "for ValidationError and a request that expects JSON, returns 422 with {\"message\": first message (and N more errors), \"errors\": {field: [messages]}}",
             "for ValidationError on other requests, flashes the errors to the default bag and the input without password fields, and redirects back",
-            "for HTTPError, uses its status, headers and message (the reason phrase when empty): JSON {\"message\": \u2026} or the view errors.<status>, then errors.4xx or errors.5xx, then a built-in HTML page",
+            "for HTTPError, uses its status, headers and message (the reason phrase when empty): JSON {\"message\": …} or the view errors.<status>, then errors.4xx or errors.5xx, then a built-in HTML page",
             "for other errors, returns status 500 and shows the error description only when debug is true (\"Server Error\" otherwise)"
           ]
         },
@@ -2725,7 +2725,7 @@
       "id": "kernel",
       "layer": "kernel",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Builds the app from Options and packages (env, config, services, routes, middleware groups, views, commands), runs the startup checks, serves requests on Hummingbird with graceful shutdown, and runs console commands.",
       "dependsOn": [
         "env",
@@ -2976,7 +2976,7 @@
           "signature": "static App.main(_ options: Options, arguments: [String]) async -> Int32",
           "doc": "The entry point: the app binary is also the CLI.",
           "behaviors": [
-            "runs key:generate before boot, so it works without APP_KEY: it writes APP_KEY=base64:\u2026 into options.envFile (replaces the line or adds it)",
+            "runs key:generate before boot, so it works without APP_KEY: it writes APP_KEY=base64:… into options.envFile (replaces the line or adds it)",
             "prints each BootError issue and returns 1 when boot fails",
             "serves for no arguments or serve, and runs the command otherwise"
           ]
@@ -3014,13 +3014,13 @@
         "api-size": "The registrar hooks are the extension surface that Options and packages share (requirements item 11), and App is the one run-time composition."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "ec9acc1d4331"
+      "approvedHash": "a62898b166d5"
     },
     {
       "id": "test-harness",
       "layer": "kernel",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.",
       "dependsOn": [
         "clock",
@@ -3313,7 +3313,7 @@
         "api-size": "A client plus Laravel's response assert vocabulary; each assert is one test helper."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "cce298194a01"
+      "approvedHash": "db7445365a08"
     },
     {
       "id": "laraswift",
@@ -3368,7 +3368,7 @@
       "id": "sql",
       "layer": "support",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Defines SQL values, the Postgres and SQLite dialects (placeholders, quoting, type mapping) and the decoding of result rows into Decodable types.",
       "dependsOn": [],
       "notes": "Pure: no I/O. The type mapping follows research.md (iteration 2a). Drivers receive compiled statements and turn SQLValue into their own types.",
@@ -3474,7 +3474,7 @@
           "signature": "SQLDialect.placeholder(_ index: Int) -> String",
           "doc": "The placeholder for the binding at a 1-based index.",
           "behaviors": [
-            "returns \"$1\", \"$2\" \u2026 for postgres",
+            "returns \"$1\", \"$2\" … for postgres",
             "returns \"?\" for sqlite"
           ]
         },
@@ -3483,10 +3483,10 @@
           "signature": "SQLDialect.quote(_ identifier: String) -> String",
           "doc": "Quotes a table or column name.",
           "behaviors": [
-            "quotes each dot-separated part with double quotes: users.email \u2192 \"users\".\"email\"",
+            "quotes each dot-separated part with double quotes: users.email → \"users\".\"email\"",
             "doubles a double quote inside a name",
-            "leaves * unquoted (users.* \u2192 \"users\".*)",
-            "keeps an alias: \"name as n\" (any case of AS) \u2192 \"name\" AS \"n\""
+            "leaves * unquoted (users.* → \"users\".*)",
+            "keeps an alias: \"name as n\" (any case of AS) → \"name\" AS \"n\""
           ]
         },
         {
@@ -3496,7 +3496,7 @@
           "behaviors": [
             "replaces each ? with placeholder(n) in order, but not a ? inside a quoted string or a quoted name",
             "throws SQLError.bindingCount when the number of ? differs from the number of bindings",
-            "on sqlite stores values as: date \u2192 ISO 8601 UTC text with 6 fraction digits (2026-12-13T10:00:00.000000Z), uuid \u2192 lowercase text, decimal \u2192 text, bool \u2192 int 0 or 1, json \u2192 text",
+            "on sqlite stores values as: date → ISO 8601 UTC text with 6 fraction digits (2026-12-13T10:00:00.000000Z), uuid → lowercase text, decimal → text, bool → int 0 or 1, json → text",
             "on postgres keeps every value unchanged"
           ],
           "throws": [
@@ -3541,7 +3541,7 @@
           "signature": "SQLRow.decode<T: Decodable>(_ type: T.Type) throws(SQLError) -> T",
           "doc": "Decodes the row into a Decodable type.",
           "behaviors": [
-            "maps snake_case columns to camelCase properties (created_at \u2192 createdAt)",
+            "maps snake_case columns to camelCase properties (created_at → createdAt)",
             "decodes Date from date, from ISO 8601 text with or without fractions, from \"YYYY-MM-DD HH:MM:SS\" and \"YYYY-MM-DD\" text (UTC), and from int or double Unix seconds",
             "decodes UUID from uuid or text, Decimal from decimal, text, int or double, Bool from bool or int 0/1, and Int from int",
             "decodes a nested Decodable, array or dictionary property from json or JSON text",
@@ -3574,13 +3574,15 @@
       ],
       "acknowledge": {
         "api-size": "One cohesive value layer: the SQLConvertible conformances of the 8 basic types, the dialect, row decoding and column encoding."
-      }
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "645a42d4659c"
     },
     {
       "id": "database",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.",
       "dependsOn": [
         "sql",
@@ -3750,7 +3752,7 @@
           "signature": "var DatabaseError.description: String",
           "doc": "The error text for logs.",
           "behaviors": [
-            "returns the message, and \" (SQL: \u2026)\" when sql is set"
+            "returns the message, and \" (SQL: …)\" when sql is set"
           ]
         }
       ],
@@ -3760,13 +3762,15 @@
       ],
       "acknowledge": {
         "api-size": "The raw SQL surface (select, selectOne, rows, scalar, execute) plus transactions; each is one Laravel DB facade call."
-      }
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "46385a869808"
     },
     {
       "id": "postgres-driver",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Implements DatabaseDriver for Postgres with a PostgresNIO connection pool.",
       "dependsOn": [
         "database",
@@ -3831,13 +3835,15 @@
           ]
         }
       ],
-      "notes": "Integration tests run only when DATABASE_TEST_URL is set (Docker Postgres); without it they are skipped, so the normal test run needs no Docker."
+      "notes": "Integration tests run only when DATABASE_TEST_URL is set (Docker Postgres); without it they are skipped, so the normal test run needs no Docker.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "d76dc94a15c7"
     },
     {
       "id": "sqlite-driver",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Implements DatabaseDriver for SQLite with one serialized SQLiteNIO connection.",
       "dependsOn": [
         "database",
@@ -3900,13 +3906,15 @@
           ]
         }
       ],
-      "notes": "One connection, so sqlite::memory: keeps its data for the life of the driver and two callers never see different databases."
+      "notes": "One connection, so sqlite::memory: keeps its data for the life of the driver and two callers never see different databases.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "345987078e31"
     },
     {
       "id": "query",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Builds and runs SQL queries with an immutable Laravel-style query builder, including aggregates, writes and pagination.",
       "dependsOn": [
         "database",
@@ -4009,7 +4017,7 @@
         {
           "name": "whereIn",
           "signature": "Query.whereIn(_ column: String, _ values: [any SQLConvertible]) -> Query",
-          "doc": "Adds column IN (\u2026).",
+          "doc": "Adds column IN (…).",
           "behaviors": [
             "adds one binding for each value",
             "an empty list matches no row (0 = 1)"
@@ -4018,7 +4026,7 @@
         {
           "name": "whereNotIn",
           "signature": "Query.whereNotIn(_ column: String, _ values: [any SQLConvertible]) -> Query",
-          "doc": "Adds column NOT IN (\u2026).",
+          "doc": "Adds column NOT IN (…).",
           "behaviors": [
             "an empty list matches every row"
           ]
@@ -4329,7 +4337,7 @@
           "signature": "Query.upsert(_ rows: [[String: (any SQLConvertible)?]], uniqueBy: [String], update: [String]) async throws -> Int",
           "doc": "Inserts rows or updates them on a conflict.",
           "behaviors": [
-            "writes INSERT \u2026 ON CONFLICT (uniqueBy) DO UPDATE SET column = excluded.column for each update column (the same SQL on both dialects)",
+            "writes INSERT … ON CONFLICT (uniqueBy) DO UPDATE SET column = excluded.column for each update column (the same SQL on both dialects)",
             "returns the affected row count"
           ],
           "throws": [
@@ -4396,7 +4404,7 @@
             "writes current_page, data, first_page_url, from, last_page, last_page_url, links, next_page_url, path, per_page, prev_page_url, to and total, as Laravel does",
             "leaves out last_page, last_page_url and total when total is nil (simplePaginate)",
             "writes the page URLs as path?page=n with the other query values kept in name order",
-            "writes links as [{url, label, active}] with \u00ab Previous, the page numbers and Next \u00bb"
+            "writes links as [{url, label, active}] with « Previous, the page numbers and Next »"
           ]
         }
       ],
@@ -4406,13 +4414,15 @@
       ],
       "acknowledge": {
         "api-size": "Laravel's query builder is one cohesive surface: the clauses, the reads, the aggregates, the writes and pagination of one query type."
-      }
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "29a2a2298a53"
     },
     {
       "id": "models",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Maps Codable structs to tables with the Model protocol: find, create, save, delete, timestamps, and explicit belongsTo and hasMany loading.",
       "dependsOn": [
         "query",
@@ -4439,7 +4449,7 @@
           "signature": "static var Model.table: String",
           "doc": "The default table name.",
           "behaviors": [
-            "returns the plural snake_case of the type name: User \u2192 users, BlogPost \u2192 blog_posts, Category \u2192 categories, Box \u2192 boxes",
+            "returns the plural snake_case of the type name: User → users, BlogPost → blog_posts, Category → categories, Box → boxes",
             "a model can declare its own static table"
           ]
         },
@@ -4588,13 +4598,15 @@
       "acknowledge": {
         "api-size": "The model surface: the table, lookups, writes and the two relation kinds (one model and many models)."
       },
-      "notes": "No macro (D-011). Relations are not stored on the struct: loadHasMany and loadBelongsTo return dictionaries by id, which a handler puts into view data or a response type."
+      "notes": "No macro (D-011). Relations are not stored on the struct: loadHasMany and loadBelongsTo return dictionaries by id, which a handler puts into view data or a response type.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "c0aea6c07923"
     },
     {
       "id": "schema",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Builds portable CREATE, ALTER and DROP statements for tables, columns, indexes and foreign keys in both dialects.",
       "dependsOn": [
         "database",
@@ -4661,7 +4673,7 @@
           "signature": "Schema.table(_ table: String, _ body: (TableBlueprint) -> Void) async throws",
           "doc": "Changes a table.",
           "behaviors": [
-            "adds the new columns with ALTER TABLE \u2026 ADD COLUMN, one statement each",
+            "adds the new columns with ALTER TABLE … ADD COLUMN, one statement each",
             "adds and drops the indexes, and drops and renames the columns",
             "throws SchemaError.unsupported on sqlite when the body adds a foreign key to an existing table"
           ],
@@ -4697,7 +4709,7 @@
           "signature": "Schema.rename(_ from: String, to: String) async throws",
           "doc": "Renames a table.",
           "behaviors": [
-            "runs ALTER TABLE \u2026 RENAME TO"
+            "runs ALTER TABLE … RENAME TO"
           ],
           "throws": [
             "DatabaseError"
@@ -4879,7 +4891,7 @@
           "signature": "TableBlueprint.dropColumn(_ name: String)",
           "doc": "Drops a column (alter only).",
           "behaviors": [
-            "runs ALTER TABLE \u2026 DROP COLUMN"
+            "runs ALTER TABLE … DROP COLUMN"
           ]
         },
         {
@@ -4887,7 +4899,7 @@
           "signature": "TableBlueprint.renameColumn(_ from: String, to: String)",
           "doc": "Renames a column (alter only).",
           "behaviors": [
-            "runs ALTER TABLE \u2026 RENAME COLUMN \u2026 TO \u2026"
+            "runs ALTER TABLE … RENAME COLUMN … TO …"
           ]
         },
         {
@@ -4953,13 +4965,15 @@
       "acknowledge": {
         "api-size": "Laravel's schema builder: the Schema calls, the column types of the scope and the column modifiers are one surface."
       },
-      "notes": "The column and index methods of TableBlueprint and ColumnDefinition are @discardableResult in the implementation, so a migration can ignore the return value."
+      "notes": "The column and index methods of TableBlueprint and ColumnDefinition are @discardableResult in the implementation, so a migration can ignore the return value.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "d1679e1c122a"
     },
     {
       "id": "migrations",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Runs forward-only migrations in name order, each in a transaction, under a lock, and records them.",
       "dependsOn": [
         "schema",
@@ -5057,13 +5071,15 @@
       ],
       "invariants": [
         "A migration name is recorded only when its transaction commits."
-      ]
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "afee32164f47"
     },
     {
       "id": "database-validation",
       "layer": "core",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Provides the unique and exists validation rules, which check the database.",
       "dependsOn": [
         "validation",
@@ -5104,13 +5120,15 @@
           ]
         }
       ],
-      "notes": "Built on Rule.check from validation. A string, number or bool input value becomes the matching SQL binding."
+      "notes": "Built on Rule.check from validation. A string, number or bool input value becomes the matching SQL binding.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "251571972029"
     },
     {
       "id": "database-package",
       "layer": "kernel",
       "kind": "library",
-      "status": "draft",
+      "status": "approved",
       "responsibility": "Adds the database to an app as a Package: the DATABASE_URL connection, the Database service, the connection check, the migrations and the migrate commands.",
       "dependsOn": [
         "kernel",
@@ -5174,7 +5192,9 @@
         "migrate prints \"Migrated: <name>\" for each migration or \"Nothing to migrate.\", and returns 1 with the error text on a MigrationError.",
         "migrate:status prints a table with the columns Migration, Ran? (Yes or Pending) and Batch.",
         "migrate:fresh returns 1 with \"Refused: APP_ENV is production. Use --force.\" when APP_ENV is production and --force is not given; otherwise it prints \"Dropped all tables.\" and the migrated names."
-      ]
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "0797d1e5bce6"
     }
   ],
   "libraries": [

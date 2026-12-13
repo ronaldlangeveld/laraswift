@@ -105,6 +105,8 @@ public struct BootError: Error, Equatable, Sendable {
 //   runCommand: App.runCommand(_ arguments: [String], output: CommandOutput) async -> Int32
 //   main: static App.main(_ options: Options, arguments: [String]) async -> Int32
 //   requestApp: var Request.app: App
+//   background: Registrar.background(_ name: String, _ run: @escaping @Sendable (App) async throws -> Void)
+//   shutdown: App.shutdown() async
 
 /// Compile-time check: Implementation.swift must define every API entry with the specified signature.
 @available(*, deprecated, message: "compile-time check only")
@@ -131,4 +133,6 @@ private func __assertImplementation() {
     let _: (App) -> ([String], CommandOutput) async -> Int32 = App.runCommand(_:output:)
     let _: (Options, [String]) async -> Int32 = App.main(_:arguments:)
     let _: KeyPath<Request, App> = \Request.app
+    let _: (Registrar) -> (String, @escaping @Sendable (App) async throws -> Void) -> Void = Registrar.background(_:_:)
+    let _: (App) -> () async -> Void = App.shutdown
 }

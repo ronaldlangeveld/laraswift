@@ -24,8 +24,8 @@ public struct ValidationError: Error, Equatable, Sendable {
 }
 
 // API (public functions and members in Implementation.swift):
-//   validate: validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [String]]
-//   validateRequest: Request.validate<T: Validatable>(_ type: T.Type) throws -> T
+//   validate: validate(_ input: JSONValue, rules: [String: [Rule]], services: Services) async throws -> [String: [String]]
+//   validateRequest: Request.validate<T: Validatable>(_ type: T.Type) async throws -> T
 //   required: static var Rule.required: Rule
 //   nullable: static var Rule.nullable: Rule
 //   sometimes: static var Rule.sometimes: Rule
@@ -47,11 +47,12 @@ public struct ValidationError: Error, Equatable, Sendable {
 //   same: static Rule.same(_ field: String) -> Rule
 //   custom: static Rule.custom(_ message: String, _ check: @escaping @Sendable (JSONValue) -> Bool) -> Rule
 //   withMessage: Rule.message(_ text: String) -> Rule
+//   check: static Rule.check(_ message: String, _ check: @escaping @Sendable (JSONValue, Services) async throws -> Bool) -> Rule
 
 /// Compile-time check: Implementation.swift must define every API entry with the specified signature.
 @available(*, deprecated, message: "compile-time check only")
 private func __assertImplementation() {
-    let _: (JSONValue, [String: [Rule]]) -> [String: [String]] = validate(_:rules:)
+    let _: (JSONValue, [String: [Rule]], Services) async throws -> [String: [String]] = validate(_:rules:services:)
     // Request.validate(_:): not checked here (generic, mutating, consuming, inout, some or variadic)
     let _: Rule = Rule.required
     let _: Rule = Rule.nullable
@@ -74,4 +75,5 @@ private func __assertImplementation() {
     let _: (String) -> Rule = Rule.same(_:)
     let _: (String, @escaping @Sendable (JSONValue) -> Bool) -> Rule = Rule.custom(_:_:)
     let _: (Rule) -> (String) -> Rule = Rule.message(_:)
+    let _: (String, @escaping @Sendable (JSONValue, Services) async throws -> Bool) -> Rule = Rule.check(_:_:)
 }

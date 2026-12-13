@@ -994,3 +994,27 @@ struct RequestAppContract {
         #expect(text(await send(app, .get, "/api/name")) == app.config.app.name)
     }
 }
+
+@Suite("kernel.background")
+struct BackgroundContract {
+    @Test("boot starts each task after the services and before the checks, in registration order", .disabled("todo"))
+    func bootStartsEachTaskAfterTheServicesAndBeforeTheChecksInRegist() async throws {}
+
+    @Test("a task that throws is logged at error level with its name", .disabled("todo"))
+    func aTaskThatThrowsIsLoggedAtErrorLevelWithItsName() async throws {}
+
+    @Test("when boot throws BootError after the tasks started, it cancels them and waits for them first", .disabled("todo"))
+    func whenBootThrowsBooterrorAfterTheTasksStartedItCancelsThemAndW() async throws {}
+}
+
+@Suite("kernel.shutdown")
+struct ShutdownContract {
+    @Test("cancels every background task and waits until each one returns", .disabled("todo"))
+    func cancelsEveryBackgroundTaskAndWaitsUntilEachOneReturns() async throws {}
+
+    @Test("a second call returns at once", .disabled("todo"))
+    func aSecondCallReturnsAtOnce() async throws {}
+
+    @Test("serve() calls it after a graceful shutdown, and App.main calls it after the command or the server ends", .disabled("todo"))
+    func serveCallsItAfterAGracefulShutdownAndAppMainCallsItAfterTheC() async throws {}
+}

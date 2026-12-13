@@ -661,3 +661,73 @@ func flowPackage() async throws {
         #expect(error.issues == ["hello: The view folder \(missing) is missing."])
     }
 }
+
+/// Flow: The operator runs the migrations
+///
+/// Modules: database-package, migrations, schema, database, sqlite-driver, console, kernel
+///
+/// 1. example migrate runs the pending migrations in name order and records them
+/// 2. migrate:status lists them as ran with batch 1
+/// 3. a second migrate prints Nothing to migrate.
+/// 4. a failing migration rolls back, stops the run and returns 1
+@Test("flow: The operator runs the migrations", .disabled("todo"))
+func flowMigrate() async throws {}
+
+/// Flow: A handler creates, reads, updates, lists and deletes models
+///
+/// Modules: models, query, database, sqlite-driver, database-package, kernel
+///
+/// 1. create a user with User.create; it gets an id and timestamps
+/// 2. find it, change it and save it; updated_at changes
+/// 3. list users with the query builder and pagination (Laravel JSON)
+/// 4. delete one; findOrFail for its id gives 404
+@Test("flow: A handler creates, reads, updates, lists and deletes models", .disabled("todo"))
+func flowCrudModels() async throws {}
+
+/// Flow: Writes in a transaction commit together or not at all
+///
+/// Modules: database, query, sqlite-driver, database-package, kernel
+///
+/// 1. a handler runs two writes in db.transaction and the second throws: neither row is stored
+/// 2. a nested transaction that throws rolls back only its savepoint
+/// 3. an afterCommit callback runs only after the outer commit
+@Test("flow: Writes in a transaction commit together or not at all", .disabled("todo"))
+func flowTransaction() async throws {}
+
+/// Flow: Form validation checks the database
+///
+/// Modules: database-validation, validation, query, database, kernel
+///
+/// 1. a form post with an email that exists fails unique and redirects back with the error
+/// 2. a post with an unknown team_id fails exists
+/// 3. a JSON client gets 422 with the same messages
+@Test("flow: Form validation checks the database", .disabled("todo"))
+func flowDatabaseValidation() async throws {}
+
+/// Flow: Pages show related models without hidden queries
+///
+/// Modules: models, query, database, views, kernel
+///
+/// 1. the users page lists each user with their posts, loaded in two queries
+/// 2. a post page shows its author (belongsTo)
+@Test("flow: Pages show related models without hidden queries", .disabled("todo"))
+func flowRelationships() async throws {}
+
+/// Flow: A feature test uses a fresh database
+///
+/// Modules: test-harness, database-package, migrations, sqlite-driver, kernel
+///
+/// 1. TestApp boots the app with SQLite in memory and the migrations run
+/// 2. the test posts a form
+/// 3. assertDatabaseHas finds the row; a second TestApp has an empty database
+@Test("flow: A feature test uses a fresh database", .disabled("todo"))
+func flowDatabaseFeatureTest() async throws {}
+
+/// Flow: Boot reports database problems together with the other problems
+///
+/// Modules: database-package, postgres-driver, kernel
+///
+/// 1. boot with DATABASE_URL=mysql://x and a duplicate route name: one BootError lists both
+/// 2. boot with a Postgres URL that does not answer: the database check reports it
+@Test("flow: Boot reports database problems together with the other problems", .disabled("todo"))
+func flowBootBadDatabase() async throws {}

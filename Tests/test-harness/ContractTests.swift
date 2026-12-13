@@ -467,3 +467,39 @@ struct AssertSessionHasContract {
         #expect(failure { () throws(TestFailure) in try api.assertSessionHas("visits", 1) } != nil)
     }
 }
+
+@Suite("test-harness.testDB")
+struct TestDBContract {
+    @Test("returns the Database service", .disabled("todo"))
+    func returnsTheDatabaseService() async throws {}
+
+    @Test("stops the test with a clear message when the app has no DatabasePackage", .disabled("todo"))
+    func stopsTheTestWithAClearMessageWhenTheAppHasNoDatabasepackage() async throws {}
+}
+
+@Suite("test-harness.assertDatabaseHas")
+struct AssertDatabaseHasContract {
+    @Test("passes when at least one row matches every value (nil matches NULL)", .disabled("todo"))
+    func passesWhenAtLeastOneRowMatchesEveryValueNilMatchesNull() async throws {}
+
+    @Test("fails with the table, the values and the row count of the table otherwise", .disabled("todo"))
+    func failsWithTheTableTheValuesAndTheRowCountOfTheTableOtherwise() async throws {}
+}
+
+@Suite("test-harness.assertDatabaseMissing")
+struct AssertDatabaseMissingContract {
+    @Test("fails when a row matches every value", .disabled("todo"))
+    func failsWhenARowMatchesEveryValue() async throws {}
+}
+
+@Suite("test-harness.assertDatabaseCount")
+struct AssertDatabaseCountContract {
+    @Test("fails with the expected and the real count", .disabled("todo"))
+    func failsWithTheExpectedAndTheRealCount() async throws {}
+}
+
+@Suite("test-harness.testShutdown")
+struct TestShutdownContract {
+    @Test("calls app.shutdown()", .disabled("todo"))
+    func callsAppShutdown() async throws {}
+}

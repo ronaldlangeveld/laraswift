@@ -20,6 +20,8 @@ let package = Package(
         .package(url: "https://github.com/hummingbird-project/hummingbird-auth.git", from: "2.5.0"),
         .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", from: "2.13.0"),
         .package(url: "https://github.com/vapor/leaf-kit.git", from: "1.14.3"),
+        .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.33.3"),
+        .package(url: "https://github.com/vapor/sqlite-nio.git", from: "1.13.3"),
     ],
     targets: [
         .target(
@@ -49,6 +51,36 @@ let package = Package(
             name: "LaraswiftConsoleTests",
             dependencies: ["LaraswiftConsole"],
             path: "Tests/console"
+        ),
+        .target(
+            name: "LaraswiftDatabase",
+            dependencies: ["LaraswiftSql", "LaraswiftHttp", "LaraswiftClock"],
+            path: "Sources/database"
+        ),
+        .testTarget(
+            name: "LaraswiftDatabaseTests",
+            dependencies: ["LaraswiftDatabase"],
+            path: "Tests/database"
+        ),
+        .target(
+            name: "LaraswiftDatabasePackage",
+            dependencies: ["LaraswiftKernel", "LaraswiftDatabase", "LaraswiftPostgresDriver", "LaraswiftSqliteDriver", "LaraswiftMigrations", "LaraswiftConsole", "LaraswiftHttp", "LaraswiftEnv", "LaraswiftConfig"],
+            path: "Sources/database-package"
+        ),
+        .testTarget(
+            name: "LaraswiftDatabasePackageTests",
+            dependencies: ["LaraswiftDatabasePackage"],
+            path: "Tests/database-package"
+        ),
+        .target(
+            name: "LaraswiftDatabaseValidation",
+            dependencies: ["LaraswiftValidation", "LaraswiftQuery", "LaraswiftDatabase", "LaraswiftHttp"],
+            path: "Sources/database-validation"
+        ),
+        .testTarget(
+            name: "LaraswiftDatabaseValidationTests",
+            dependencies: ["LaraswiftDatabaseValidation"],
+            path: "Tests/database-validation"
         ),
         .target(
             name: "LaraswiftEncryption",
@@ -140,6 +172,46 @@ let package = Package(
             path: "Tests/middleware"
         ),
         .target(
+            name: "LaraswiftMigrations",
+            dependencies: ["LaraswiftSchema", "LaraswiftDatabase", "LaraswiftSql"],
+            path: "Sources/migrations"
+        ),
+        .testTarget(
+            name: "LaraswiftMigrationsTests",
+            dependencies: ["LaraswiftMigrations"],
+            path: "Tests/migrations"
+        ),
+        .target(
+            name: "LaraswiftModels",
+            dependencies: ["LaraswiftQuery", "LaraswiftDatabase", "LaraswiftSql", "LaraswiftClock", "LaraswiftHttp"],
+            path: "Sources/models"
+        ),
+        .testTarget(
+            name: "LaraswiftModelsTests",
+            dependencies: ["LaraswiftModels"],
+            path: "Tests/models"
+        ),
+        .target(
+            name: "LaraswiftPostgresDriver",
+            dependencies: ["LaraswiftDatabase", "LaraswiftSql", .product(name: "PostgresNIO", package: "postgres-nio"), .product(name: "Logging", package: "swift-log")],
+            path: "Sources/postgres-driver"
+        ),
+        .testTarget(
+            name: "LaraswiftPostgresDriverTests",
+            dependencies: ["LaraswiftPostgresDriver"],
+            path: "Tests/postgres-driver"
+        ),
+        .target(
+            name: "LaraswiftQuery",
+            dependencies: ["LaraswiftDatabase", "LaraswiftSql", "LaraswiftHttp"],
+            path: "Sources/query"
+        ),
+        .testTarget(
+            name: "LaraswiftQueryTests",
+            dependencies: ["LaraswiftQuery"],
+            path: "Tests/query"
+        ),
+        .target(
             name: "LaraswiftRouting",
             dependencies: ["LaraswiftHttp"],
             path: "Sources/routing"
@@ -148,6 +220,16 @@ let package = Package(
             name: "LaraswiftRoutingTests",
             dependencies: ["LaraswiftRouting"],
             path: "Tests/routing"
+        ),
+        .target(
+            name: "LaraswiftSchema",
+            dependencies: ["LaraswiftDatabase", "LaraswiftSql"],
+            path: "Sources/schema"
+        ),
+        .testTarget(
+            name: "LaraswiftSchemaTests",
+            dependencies: ["LaraswiftSchema"],
+            path: "Tests/schema"
         ),
         .target(
             name: "LaraswiftSession",
@@ -160,8 +242,27 @@ let package = Package(
             path: "Tests/session"
         ),
         .target(
+            name: "LaraswiftSql",
+            path: "Sources/sql"
+        ),
+        .testTarget(
+            name: "LaraswiftSqlTests",
+            dependencies: ["LaraswiftSql"],
+            path: "Tests/sql"
+        ),
+        .target(
+            name: "LaraswiftSqliteDriver",
+            dependencies: ["LaraswiftDatabase", "LaraswiftSql", .product(name: "SQLiteNIO", package: "sqlite-nio")],
+            path: "Sources/sqlite-driver"
+        ),
+        .testTarget(
+            name: "LaraswiftSqliteDriverTests",
+            dependencies: ["LaraswiftSqliteDriver"],
+            path: "Tests/sqlite-driver"
+        ),
+        .target(
             name: "LaraswiftTestHarness",
-            dependencies: ["LaraswiftKernel", "LaraswiftHttp", "LaraswiftSession", "LaraswiftViews", "LaraswiftClock", "LaraswiftEncryption"],
+            dependencies: ["LaraswiftClock", "LaraswiftDatabase", "LaraswiftEncryption", "LaraswiftHttp", "LaraswiftKernel", "LaraswiftQuery", "LaraswiftSession", "LaraswiftSql", "LaraswiftViews"],
             path: "Sources/test-harness"
         ),
         .testTarget(
@@ -211,7 +312,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FlowTests",
-            dependencies: ["LaraswiftClock", "LaraswiftConfig", "LaraswiftConsole", "LaraswiftEncryption", "LaraswiftEnv", "LaraswiftErrorHandling", "LaraswiftHashing", "LaraswiftHttp", "LaraswiftKernel", "Laraswift", "LaraswiftLeafViews", "LaraswiftMiddleware", "LaraswiftRouting", "LaraswiftSession", "LaraswiftTestHarness", "LaraswiftUrls", "LaraswiftValidation", "LaraswiftViews", "LaraswiftWebMiddleware", "ExampleApp"],
+            dependencies: ["LaraswiftClock", "LaraswiftConfig", "LaraswiftConsole", "LaraswiftDatabase", "LaraswiftDatabasePackage", "LaraswiftDatabaseValidation", "LaraswiftEncryption", "LaraswiftEnv", "LaraswiftErrorHandling", "LaraswiftHashing", "LaraswiftHttp", "LaraswiftKernel", "Laraswift", "LaraswiftLeafViews", "LaraswiftMiddleware", "LaraswiftMigrations", "LaraswiftModels", "LaraswiftPostgresDriver", "LaraswiftQuery", "LaraswiftRouting", "LaraswiftSchema", "LaraswiftSession", "LaraswiftSql", "LaraswiftSqliteDriver", "LaraswiftTestHarness", "LaraswiftUrls", "LaraswiftValidation", "LaraswiftViews", "LaraswiftWebMiddleware", "ExampleApp"],
             path: "Tests/flows"
         ),
         .target(name: "ExampleApp", dependencies: ["Laraswift"], path: "Examples/app/Sources/ExampleApp", resources: [.copy("Resources/views")]),

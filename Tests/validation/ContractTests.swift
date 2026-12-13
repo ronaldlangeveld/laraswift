@@ -396,3 +396,12 @@ struct WithMessageContract {
         #expect(validate(["user": ["first_name": "Ada"]], rules: ["user.first_name": [Rule.required.message("x")]]).isEmpty)
     }
 }
+
+@Suite("validation.check")
+struct CheckContract {
+    @Test("fails with message (\":attribute\" is replaced) when check returns false", .disabled("todo"))
+    func failsWithMessageAttributeIsReplacedWhenCheckReturnsFalse() async throws {}
+
+    @Test("is skipped, like the other rules, when the field is missing and not required", .disabled("todo"))
+    func isSkippedLikeTheOtherRulesWhenTheFieldIsMissingAndNotRequire() async throws {}
+}
