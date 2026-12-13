@@ -20,8 +20,9 @@
  *                 "static Response.json(_ value: some Encodable) -> Response"
  *                 "mutating Point.shift(by dx: Int)"   "Session.init(store: any SessionStore)"
  *                 "var Session.id: String"   "static var Point.origin: Point"   "var Request.method: Method { get set }"
- *               The contract checks each member with a typed reference (generic, mutating, inout, `some` and actor
- *               members are listed but not checked), so a wrong label or type fails the build.
+ *               The contract checks each member with a typed reference (generic, mutating, inout, `some`, actor and
+ *               protocol-extension members are listed but not checked), so a wrong label or type fails the build.
+ *               A member of a protocol that the module defines ("static Model.find(…)") becomes a protocol extension.
  *   definition  "struct { title: String, done: Bool = false }"           → public struct, public init
  *               "struct: Codable, Hashable { … }"                       → explicit conformances (Sendable is always added)
  *               "enum { open, done(at: Date) }"  /  "enum: String { a = \"x\", b }"
@@ -245,7 +246,9 @@ const effects = (s: Sig) => `${s.async ? " async" : ""}${s.throws ? ` ${s.throws
 const retSuffix = (s: Sig) => (s.ret ? ` -> ${s.ret}` : "");
 /** The receiver of a member entry ("Session.put(…)" → Session, put); null for a free function */
 const memberOf = (a: ApiFn) => parseSig(a.signature)?.receiver ?? null;
-const declName = (a: ApiFn) => memberOf(a)?.member ?? parseSig(a.signature)?.fnName ?? a.name;
+/** A keyword member name ("where") is valid after a dot at call sites (SE-0071); its declaration needs backticks. */
+const escapeMember = (name: string) => (KEYWORDS.has(name) && name !== "init" ? `\`${name}\`` : name);
+const declName = (a: ApiFn) => (memberOf(a) ? escapeMember(memberOf(a)!.member) : (parseSig(a.signature)?.fnName ?? a.name));
 const funcHead = (a: ApiFn) => {
   const s = sigOf(a);
   const mods = s.modifiers.length ? `${s.modifiers.join(" ")} ` : "";
@@ -257,7 +260,7 @@ const funcHead = (a: ApiFn) => {
 /** Swift function reference with argument labels: name(input:_:) or Type.member(input:) */
 const funcRef = (a: ApiFn) => {
   const s = sigOf(a);
-  const base = s.receiver ? `${s.receiver.type}.${s.receiver.member}` : (s.fnName ?? a.name);
+  const base = s.receiver ? `${s.receiver.type}.${escapeMember(s.receiver.member)}` : (s.fnName ?? a.name);
   return s.params.length ? `${base}(${s.params.map((p) => `${p.label ?? p.name}:`).join("")})` : base;
 };
 /** Can the compiler check this API entry through a typed function reference? */
@@ -271,11 +274,14 @@ function assertLine(bp: Blueprint, m: Module, a: ApiFn): string {
   const plain = (x: Sig) => closureType(x).replace("@Sendable ", "");
   if (!checkable(s)) return `    // ${funcRef(a)}: not checked here (generic, mutating, consuming, inout, some or variadic)\n`;
   if (!mem) return `    let _: ${plain(s)} = ${funcRef(a)}\n`;
+  // A protocol extension member has no typed reference on the protocol (Self, static members).
+  const own = (m.types ?? []).find((x) => x.name === mem.type);
+  if (own && /^protocol\b/.test(own.definition.trim())) return `    // ${funcRef(a)}: not checked here (protocol extension)\n`;
   const opaque = opaqueKind(m, mem.type);
   if (s.property)
     return s.modifiers.includes("static")
-      ? `    let _: ${s.ret} = ${mem.type}.${mem.member}\n`
-      : `    let _: ${s.settable ? "WritableKeyPath" : "KeyPath"}<${mem.type}, ${s.ret}> = \\${mem.type}.${mem.member}\n`;
+      ? `    let _: ${s.ret} = ${mem.type}.${escapeMember(mem.member)}\n`
+      : `    let _: ${s.settable ? "WritableKeyPath" : "KeyPath"}<${mem.type}, ${s.ret}> = \\${mem.type}.${escapeMember(mem.member)}\n`;
   if (mem.member === "init") return `    let _: ${plain({ ...s, ret: mem.type })} = ${funcRef(a)}\n`;
   if (s.modifiers.includes("static")) return `    let _: ${plain(s)} = ${funcRef(a)}\n`;
   if (opaque === "actor") return `    // ${funcRef(a)}: not checked here (actor-isolated)\n`;
@@ -869,7 +875,7 @@ function validateModule(bp: Blueprint, m: Module): Issues {
     if (!/^[a-z_][A-Za-z0-9_]*$/.test(a.name)) warnings.push(`${at} api "${a.name}" should be lowerCamelCase in Swift`);
     if (mem) {
       if (kindOf(m) !== "library") errors.push(`${at} api "${a.name}": Type.member signatures are only for library modules`);
-      if (mem.member !== "init" && KEYWORDS.has(mem.member)) errors.push(`${at} api "${a.name}": "${mem.member}" is a Swift keyword`);
+      if (["self", "Self", "Type", "Protocol"].includes(mem.member)) errors.push(`${at} api "${a.name}": "${mem.member}" cannot be a member name`);
       if (mem.member === "init" && s.ret) errors.push(`${at} api "${a.name}": an init has no return type`);
     } else if (KEYWORDS.has(a.name)) errors.push(`${at} api "${a.name}" is a Swift keyword`);
     if (s.params.some((p) => /=/.test(p.type))) errors.push(`${at} api "${a.name}": protocol requirements cannot have default values`);

@@ -10,6 +10,7 @@ graph TD
     clock["clock"]
     encryption["encryption"]
     hashing["hashing"]
+    sql["sql"]
   end
   subgraph core
     config["config"]
@@ -20,6 +21,14 @@ graph TD
     leaf_views["leaf-views"]
     routing["routing"]
     urls["urls"]
+    database["database"]
+    postgres_driver["postgres-driver"]
+    sqlite_driver["sqlite-driver"]
+    query["query"]
+    models["models"]
+    schema["schema"]
+    migrations["migrations"]
+    database_validation["database-validation"]
   end
   subgraph http
     middleware["middleware"]
@@ -31,6 +40,7 @@ graph TD
     kernel["kernel"]
     test_harness["test-harness"]
     laraswift["laraswift"]
+    database_package["database-package"]
   end
   config --> env
   config --> encryption
@@ -74,11 +84,15 @@ graph TD
   kernel --> web_middleware
   kernel --> error_handling
   kernel --> console
-  test_harness --> kernel
-  test_harness --> http
-  test_harness --> session
-  test_harness --> views
   test_harness --> clock
+  test_harness --> database
+  test_harness --> encryption
+  test_harness --> http
+  test_harness --> kernel
+  test_harness --> query
+  test_harness --> session
+  test_harness --> sql
+  test_harness --> views
   laraswift --> kernel
   laraswift --> leaf_views
   laraswift --> env
@@ -96,28 +110,71 @@ graph TD
   laraswift --> web_middleware
   laraswift --> error_handling
   laraswift --> console
+  database --> sql
+  database --> http
+  database --> clock
+  postgres_driver --> database
+  postgres_driver --> sql
+  sqlite_driver --> database
+  sqlite_driver --> sql
+  query --> database
+  query --> sql
+  query --> http
+  models --> query
+  models --> database
+  models --> sql
+  models --> clock
+  models --> http
+  schema --> database
+  schema --> sql
+  migrations --> schema
+  migrations --> database
+  migrations --> sql
+  database_validation --> validation
+  database_validation --> query
+  database_validation --> database
+  database_validation --> http
+  database_package --> kernel
+  database_package --> database
+  database_package --> postgres_driver
+  database_package --> sqlite_driver
+  database_package --> migrations
+  database_package --> console
+  database_package --> http
+  database_package --> env
+  database_package --> config
 ```
 
 | Module | Layer | Kind | Spec | Responsibility |
 |---|---|---|---|---|
-| clock | support | library | draft | Gives the current time through a WallClock protocol, with a system clock and a test clock. |
-| encryption | support | library | draft | Encrypts and decrypts Laravel-compatible payloads (AES-256-CBC + HMAC, AES-256-GCM, APP_KEY with previous keys), signs values with HMAC, and makes secure random bytes. |
-| env | support | library | draft | Reads the process environment and .env files (quoting, ${VAR} interpolation) into an Env value with typed getters that reject invalid values. |
-| hashing | support | library | draft | Hashes and checks passwords with bcrypt in Laravel's $2y$ format, off the cooperative thread pool. |
-| config | core | library | draft | Builds the typed, read-only Config (app, server, session, view, log) from an Env and reports every invalid value. |
-| http | core | library | draft | Defines the Request and Response values, response helpers, HTTP errors (abort), the Middleware protocol and typed input binding over Hummingbird. |
-| session | core | library | draft | Keeps the session state (dot-path values, flash, old input, error bags, CSRF token) and stores it through a SessionStore protocol with memory and encrypted-cookie stores. |
-| views | core | library | draft | Defines the ViewEngine protocol, the view context (shared data, old input, errors, CSRF token) and the Response.view payload. |
-| leaf-views | core | library | draft | Renders views with LeafKit and provides the Leaf tags for the view helpers (csrfField, old, error, errors, route, url, session). |
-| routing | core | library | draft | Builds the route table with a Laravel-style router: verbs, {param} paths, groups (prefix, name, middleware, without, where), named routes and the fallback route. |
-| urls | core | library | draft | Generates URLs for named routes and signs and checks temporary signed URLs. |
+| clock | support | library | approved | Gives the current time through a WallClock protocol, with a system clock and a test clock. |
+| encryption | support | library | approved | Encrypts and decrypts Laravel-compatible payloads (AES-256-CBC + HMAC, AES-256-GCM, APP_KEY with previous keys), signs values with HMAC, and makes secure random bytes. |
+| env | support | library | approved | Reads the process environment and .env files (quoting, ${VAR} interpolation) into an Env value with typed getters that reject invalid values. |
+| hashing | support | library | approved | Hashes and checks passwords with bcrypt in Laravel's $2y$ format, off the cooperative thread pool. |
+| sql | support | library | draft | Defines SQL values, the Postgres and SQLite dialects (placeholders, quoting, type mapping) and the decoding of result rows into Decodable types. |
+| config | core | library | approved | Builds the typed, read-only Config (app, server, session, view, log) from an Env and reports every invalid value. |
+| http | core | library | approved | Defines the Request and Response values, response helpers, HTTP errors (abort), the Middleware protocol and typed input binding over Hummingbird. |
+| database | core | library | draft | Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db. |
 | validation | core | library | draft | Validates request input against Laravel-style rules for each field and returns field-keyed error messages. |
-| error-handling | http | library | draft | Turns errors into responses (JSON or an error view, a redirect back with errors and old input for validation), hides 5xx details when debug is off, and reports errors to the log. |
-| middleware | http | library | draft | Provides the default global middleware (security headers, trusted hosts and proxies, CORS, method spoofing, trim strings, empty strings to nil). |
-| web-middleware | http | library | draft | Provides the web group middleware: encrypted cookies in Laravel's v2 format, the session start and save, and CSRF checks. |
-| console | kernel | library | draft | Parses command lines and runs registered commands with arguments, options and formatted output. |
+| query | core | library | draft | Builds and runs SQL queries with an immutable Laravel-style query builder, including aggregates, writes and pagination. |
+| database-validation | core | library | draft | Provides the unique and exists validation rules, which check the database. |
+| session | core | library | approved | Keeps the session state (dot-path values, flash, old input, error bags, CSRF token) and stores it through a SessionStore protocol with memory and encrypted-cookie stores. |
+| views | core | library | approved | Defines the ViewEngine protocol, the view context (shared data, old input, errors, CSRF token) and the Response.view payload. |
+| leaf-views | core | library | approved | Renders views with LeafKit and provides the Leaf tags for the view helpers (csrfField, old, error, errors, route, url, session). |
+| schema | core | library | draft | Builds portable CREATE, ALTER and DROP statements for tables, columns, indexes and foreign keys in both dialects. |
+| migrations | core | library | draft | Runs forward-only migrations in name order, each in a transaction, under a lock, and records them. |
+| models | core | library | draft | Maps Codable structs to tables with the Model protocol: find, create, save, delete, timestamps, and explicit belongsTo and hasMany loading. |
+| postgres-driver | core | library | draft | Implements DatabaseDriver for Postgres with a PostgresNIO connection pool. |
+| routing | core | library | approved | Builds the route table with a Laravel-style router: verbs, {param} paths, groups (prefix, name, middleware, without, where), named routes and the fallback route. |
+| sqlite-driver | core | library | draft | Implements DatabaseDriver for SQLite with one serialized SQLiteNIO connection. |
+| urls | core | library | approved | Generates URLs for named routes and signs and checks temporary signed URLs. |
+| error-handling | http | library | approved | Turns errors into responses (JSON or an error view, a redirect back with errors and old input for validation), hides 5xx details when debug is off, and reports errors to the log. |
+| middleware | http | library | approved | Provides the default global middleware (security headers, trusted hosts and proxies, CORS, method spoofing, trim strings, empty strings to nil). |
+| web-middleware | http | library | approved | Provides the web group middleware: encrypted cookies in Laravel's v2 format, the session start and save, and CSRF checks. |
+| console | kernel | library | approved | Parses command lines and runs registered commands with arguments, options and formatted output. |
 | kernel | kernel | library | draft | Builds the app from Options and packages (env, config, services, routes, middleware groups, views, commands), runs the startup checks, serves requests on Hummingbird with graceful shutdown, and runs console commands. |
-| laraswift | kernel | library | draft | Re-exports the framework modules and runs an app with LeafKit as the default view engine. |
+| database-package | kernel | library | draft | Adds the database to an app as a Package: the DATABASE_URL connection, the Database service, the connection check, the migrations and the migrate commands. |
+| laraswift | kernel | library | approved | Re-exports the framework modules and runs an app with LeafKit as the default view engine. |
 | test-harness | kernel | library | draft | Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts. |
 
 ## clock
@@ -180,6 +237,34 @@ Hashes and checks passwords with bcrypt in Laravel's $2y$ format, off the cooper
 
 **Invariants:**
 - make and check run bcrypt on NIOThreadPool, never on a thread of the Swift cooperative pool.
+
+
+## sql
+
+Defines SQL values, the Postgres and SQLite dialects (placeholders, quoting, type mapping) and the decoding of result rows into Decodable types.
+
+- `sqlValueSelf: var SQLValue.sqlValue: SQLValue` — A SQLValue is its own binding.
+- `sqlValueInt: var Int.sqlValue: SQLValue` — Int as a binding.
+- `sqlValueString: var String.sqlValue: SQLValue` — String as a binding.
+- `sqlValueBool: var Bool.sqlValue: SQLValue` — Bool as a binding.
+- `sqlValueDouble: var Double.sqlValue: SQLValue` — Double as a binding.
+- `sqlValueDate: var Date.sqlValue: SQLValue` — Date as a binding.
+- `sqlValueUUID: var UUID.sqlValue: SQLValue` — UUID as a binding.
+- `sqlValueDecimal: var Decimal.sqlValue: SQLValue` — Decimal as a binding.
+- `placeholder: SQLDialect.placeholder(_ index: Int) -> String` — The placeholder for the binding at a 1-based index.
+- `quote: SQLDialect.quote(_ identifier: String) -> String` — Quotes a table or column name.
+- `compile: SQLDialect.compile(_ statement: SQLStatement) throws(SQLError) -> SQLStatement` — Turns SQL with ? placeholders into the dialect form.
+- `beginTransaction: var SQLDialect.beginTransaction: String` — The statement that starts a transaction.
+- `makeRow: SQLRow.init(columns: [String], values: [SQLValue])` — A row (drivers make rows).
+- `rowColumns: var SQLRow.columns: [String]` — The column names in result order.
+- `rowValue: SQLRow.value(_ column: String) -> SQLValue?` — The value of one column.
+- `decodeRow: SQLRow.decode<T: Decodable>(_ type: T.Type) throws(SQLError) -> T` — Decodes the row into a Decodable type.
+- `encodeColumns: encodeColumns<T: Encodable>(_ value: T) throws(SQLError) -> [String: SQLValue]` — Encodes an Encodable struct into column values.
+
+**Invariants:**
+- A Date that compile stores on either dialect and decode reads back equals the original to the microsecond.
+- compile never changes a ? inside a quoted string literal or a quoted name.
+- sql does no I/O.
 
 
 ## config
@@ -262,6 +347,131 @@ Defines the Request and Response values, response helpers, HTTP errors (abort), 
 - `abortWithMessage: abort(_ status: HTTPResponse.Status, _ message: String) throws(HTTPError) -> Never` — Stops the request with a status and a message.
 
 
+## database
+
+Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.
+
+**Depends on:** sql, http, clock
+
+- `makeDatabase: Database.init(driver: any DatabaseDriver, clock: any WallClock)` — A database over a driver.
+- `dialect: var Database.dialect: SQLDialect` — The dialect of the driver.
+- `clock: var Database.clock: any WallClock` — The clock for timestamps.
+- `select: Database.select<T: Decodable>(_ type: T.Type, _ sql: String, _ bindings: [any SQLConvertible]) async throws -> [T]` — Runs a query and decodes each row.
+- `selectOne: Database.selectOne<T: Decodable>(_ type: T.Type, _ sql: String, _ bindings: [any SQLConvertible]) async throws -> T?` — Runs a query and decodes the first row.
+- `rows: Database.rows(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> [SQLRow]` — Runs a query and returns the raw rows.
+- `scalar: Database.scalar(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> SQLValue?` — Runs a query and returns the first column of the first row.
+- `execute: Database.execute(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> Int` — Runs a statement and returns the number of changed rows.
+- `transaction: Database.transaction<T: Sendable>(_ body: @Sendable (Database) async throws -> T) async throws -> T` — Runs the body in a transaction.
+- `afterCommit: Database.afterCommit(_ callback: @escaping @Sendable () async -> Void) async` — Runs a callback after the transaction commits.
+- `inTransaction: var Database.inTransaction: Bool` — Tells if the current task is inside a transaction of this driver.
+- `requestDB: var Request.db: Database` — The database of the app.
+- `errorDescription: var DatabaseError.description: String` — The error text for logs.
+
+**Invariants:**
+- Values are always bindings; Database never writes a value into the SQL text.
+- Two Database values over different drivers never share a transaction.
+
+
+## validation
+
+Validates request input against Laravel-style rules for each field and returns field-keyed error messages.
+
+**Depends on:** http
+
+- `validate: validate(_ input: JSONValue, rules: [String: [Rule]], services: Services) async throws -> [String: [String]]` — Checks input against rules.
+- `validateRequest: Request.validate<T: Validatable>(_ type: T.Type) async throws -> T` — Validates the request input, then decodes it.
+- `required: static var Rule.required: Rule` — The field must be present and not empty.
+- `nullable: static var Rule.nullable: Rule` — The field may be null.
+- `sometimes: static var Rule.sometimes: Rule` — Checks the field only when it is present.
+- `string: static var Rule.string: Rule` — The value must be text.
+- `integer: static var Rule.integer: Rule` — The value must be a whole number.
+- `numeric: static var Rule.numeric: Rule` — The value must be a number.
+- `boolean: static var Rule.boolean: Rule` — The value must be a Boolean.
+- `array: static var Rule.array: Rule` — The value must be an array or an object.
+- `email: static var Rule.email: Rule` — The value must be an email address.
+- `url: static var Rule.url: Rule` — The value must be an http or https URL.
+- `uuid: static var Rule.uuid: Rule` — The value must be a UUID.
+- `accepted: static var Rule.accepted: Rule` — The value must be yes, on, 1 or true.
+- `confirmed: static var Rule.confirmed: Rule` — The field must equal <field>_confirmation.
+- `min: static Rule.min(_ value: Double) -> Rule` — A lower size limit.
+- `max: static Rule.max(_ value: Double) -> Rule` — An upper size limit.
+- `between: static Rule.between(_ min: Double, _ max: Double) -> Rule` — A size range (inclusive).
+- `oneOf: static Rule.oneOf(_ values: [String]) -> Rule` — The value must be one of values (Laravel in).
+- `regex: static Rule.regex(_ pattern: String) -> Rule` — The value must match a regular expression.
+- `same: static Rule.same(_ field: String) -> Rule` — The value must equal another field.
+- `custom: static Rule.custom(_ message: String, _ check: @escaping @Sendable (JSONValue) -> Bool) -> Rule` — An app-defined rule.
+- `withMessage: Rule.message(_ text: String) -> Rule` — A copy of the rule with another message.
+- `check: static Rule.check(_ message: String, _ check: @escaping @Sendable (JSONValue, Services) async throws -> Bool) -> Rule` — A rule with an async check that can use the app services (for example the database).
+
+
+## query
+
+Builds and runs SQL queries with an immutable Laravel-style query builder, including aggregates, writes and pagination.
+
+**Depends on:** database, sql, http
+
+- `table: Database.table(_ name: String) -> Query` — A query on a table.
+- `select: Query.select(_ columns: [String]) -> Query` — Sets the columns.
+- `selectRaw: Query.selectRaw(_ expression: String) -> Query` — Adds a raw select expression.
+- `whereEquals: Query.where(_ column: String, _ value: (any SQLConvertible)?) -> Query` — Adds column = value.
+- `whereOperator: Query.where(_ column: String, _ op: String, _ value: (any SQLConvertible)?) -> Query` — Adds column op value.
+- `orWhereEquals: Query.orWhere(_ column: String, _ value: (any SQLConvertible)?) -> Query` — Adds OR column = value.
+- `orWhereOperator: Query.orWhere(_ column: String, _ op: String, _ value: (any SQLConvertible)?) -> Query` — Adds OR column op value.
+- `whereGroup: Query.where(_ group: @Sendable (Query) -> Query) -> Query` — Adds a nested group of conditions.
+- `orWhereGroup: Query.orWhere(_ group: @Sendable (Query) -> Query) -> Query` — Adds OR a nested group.
+- `whereIn: Query.whereIn(_ column: String, _ values: [any SQLConvertible]) -> Query` — Adds column IN (…).
+- `whereNotIn: Query.whereNotIn(_ column: String, _ values: [any SQLConvertible]) -> Query` — Adds column NOT IN (…).
+- `whereNull: Query.whereNull(_ column: String) -> Query` — Adds column IS NULL.
+- `whereNotNull: Query.whereNotNull(_ column: String) -> Query` — Adds column IS NOT NULL.
+- `whereBetween: Query.whereBetween(_ column: String, _ low: any SQLConvertible, _ high: any SQLConvertible) -> Query` — Adds column BETWEEN low AND high.
+- `join: Query.join(_ table: String, _ first: String, _ op: String, _ second: String) -> Query` — Adds an INNER JOIN.
+- `leftJoin: Query.leftJoin(_ table: String, _ first: String, _ op: String, _ second: String) -> Query` — Adds a LEFT JOIN.
+- `orderBy: Query.orderBy(_ column: String, _ direction: SortDirection) -> Query` — Adds a sort column.
+- `groupBy: Query.groupBy(_ columns: [String]) -> Query` — Adds GROUP BY.
+- `having: Query.having(_ column: String, _ op: String, _ value: any SQLConvertible) -> Query` — Adds a HAVING condition.
+- `limit: Query.limit(_ count: Int) -> Query` — Sets LIMIT.
+- `offset: Query.offset(_ count: Int) -> Query` — Sets OFFSET.
+- `toSQL: Query.toSQL() -> SQLStatement` — The SELECT statement with ? placeholders.
+- `get: Query.get<T: Decodable>(_ type: T.Type) async throws -> [T]` — Runs the query and decodes the rows.
+- `first: Query.first<T: Decodable>(_ type: T.Type) async throws -> T?` — Runs the query with LIMIT 1.
+- `find: Query.find<T: Decodable>(_ type: T.Type, _ id: any SQLConvertible) async throws -> T?` — Finds a row by its id column.
+- `rowsQuery: Query.rows() async throws -> [SQLRow]` — Runs the query and returns raw rows.
+- `value: Query.value(_ column: String) async throws -> SQLValue?` — The column of the first row.
+- `pluck: Query.pluck(_ column: String) async throws -> [SQLValue]` — One column of every row.
+- `count: Query.count() async throws -> Int` — Counts the rows.
+- `exists: Query.exists() async throws -> Bool` — Tells if a row matches.
+- `min: Query.min(_ column: String) async throws -> SQLValue?` — The smallest value.
+- `max: Query.max(_ column: String) async throws -> SQLValue?` — The largest value.
+- `sum: Query.sum(_ column: String) async throws -> SQLValue?` — The sum.
+- `avg: Query.avg(_ column: String) async throws -> Double?` — The average.
+- `insert: Query.insert(_ values: [String: (any SQLConvertible)?]) async throws` — Inserts one row.
+- `insertRows: Query.insert(rows: [[String: (any SQLConvertible)?]]) async throws` — Inserts rows in one statement.
+- `insertGetId: Query.insertGetId(_ values: [String: (any SQLConvertible)?]) async throws -> Int` — Inserts one row and returns its id.
+- `update: Query.update(_ values: [String: (any SQLConvertible)?]) async throws -> Int` — Updates the matching rows.
+- `delete: Query.delete() async throws -> Int` — Deletes the matching rows.
+- `upsert: Query.upsert(_ rows: [[String: (any SQLConvertible)?]], uniqueBy: [String], update: [String]) async throws -> Int` — Inserts rows or updates them on a conflict.
+- `increment: Query.increment(_ column: String, by amount: Int) async throws -> Int` — Adds to a column.
+- `decrement: Query.decrement(_ column: String, by amount: Int) async throws -> Int` — Subtracts from a column.
+- `paginate: Query.paginate<T: Decodable>(_ type: T.Type, perPage: Int, request: Request) async throws -> (items: [T], page: Pagination)` — One page of rows, with the total.
+- `simplePaginate: Query.simplePaginate<T: Decodable>(_ type: T.Type, perPage: Int, request: Request) async throws -> (items: [T], page: Pagination)` — One page of rows, without a count.
+- `paginationJSON: Pagination.json<T: Encodable>(_ items: [T]) throws -> JSONValue` — Laravel's pagination JSON for these items.
+
+**Invariants:**
+- Every Query method that returns a Query returns a new value; the receiver does not change.
+- Names are always quoted with the dialect and values are always bindings, so input can never change the SQL structure (except selectRaw, which is for developer text only).
+
+
+## database-validation
+
+Provides the unique and exists validation rules, which check the database.
+
+**Depends on:** validation, query, database, http
+
+- `unique: static Rule.unique(_ table: String, _ column: String) -> Rule` — The value must not exist in table.column.
+- `uniqueIgnoring: static Rule.unique(_ table: String, _ column: String, ignoring id: Int) -> Rule` — unique, but ignores the row with this id (for update forms).
+- `exists: static Rule.exists(_ table: String, _ column: String) -> Rule` — The value must exist in table.column.
+
+
 ## session
 
 Keeps the session state (dot-path values, flash, old input, error bags, CSRF token) and stores it through a SessionStore protocol with memory and encrypted-cookie stores.
@@ -324,6 +534,105 @@ Renders views with LeafKit and provides the Leaf tags for the view helpers (csrf
 - `leafRender: LeafViewEngine.render(_ name: String, context: ViewContext) async throws -> String` — Renders a view.
 
 
+## schema
+
+Builds portable CREATE, ALTER and DROP statements for tables, columns, indexes and foreign keys in both dialects.
+
+**Depends on:** database, sql
+
+- `makeSchema: Schema.init(_ db: Database)` — The schema of a database.
+- `schemaDB: var Schema.db: Database` — The database, for data changes in a migration.
+- `create: Schema.create(_ table: String, _ body: (TableBlueprint) -> Void) async throws` — Creates a table.
+- `alter: Schema.table(_ table: String, _ body: (TableBlueprint) -> Void) async throws` — Changes a table.
+- `drop: Schema.drop(_ table: String) async throws` — Drops a table.
+- `dropIfExists: Schema.dropIfExists(_ table: String) async throws` — Drops a table if it exists.
+- `rename: Schema.rename(_ from: String, to: String) async throws` — Renames a table.
+- `hasTable: Schema.hasTable(_ name: String) async throws -> Bool` — Tells if a table exists.
+- `hasColumn: Schema.hasColumn(_ table: String, _ column: String) async throws -> Bool` — Tells if a column exists.
+- `dropAllTables: Schema.dropAllTables() async throws` — Drops every table.
+- `id: TableBlueprint.id() -> ColumnDefinition` — An auto-increment bigint primary key named id.
+- `string: TableBlueprint.string(_ name: String) -> ColumnDefinition` — A varchar(255) column.
+- `text: TableBlueprint.text(_ name: String) -> ColumnDefinition` — A text column.
+- `integer: TableBlueprint.integer(_ name: String) -> ColumnDefinition` — An integer column.
+- `bigInteger: TableBlueprint.bigInteger(_ name: String) -> ColumnDefinition` — A bigint column.
+- `boolean: TableBlueprint.boolean(_ name: String) -> ColumnDefinition` — A boolean column.
+- `decimal: TableBlueprint.decimal(_ name: String, precision: Int, scale: Int) -> ColumnDefinition` — An exact decimal column.
+- `double: TableBlueprint.double(_ name: String) -> ColumnDefinition` — A double column.
+- `date: TableBlueprint.date(_ name: String) -> ColumnDefinition` — A date column.
+- `timestamp: TableBlueprint.timestamp(_ name: String) -> ColumnDefinition` — A timestamp column.
+- `timestamps: TableBlueprint.timestamps()` — The nullable created_at and updated_at columns.
+- `json: TableBlueprint.json(_ name: String) -> ColumnDefinition` — A JSON column.
+- `uuid: TableBlueprint.uuid(_ name: String) -> ColumnDefinition` — A UUID column.
+- `foreignId: TableBlueprint.foreignId(_ name: String) -> ColumnDefinition` — A bigint column for a foreign key.
+- `index: TableBlueprint.index(_ columns: [String])` — Adds an index.
+- `unique: TableBlueprint.unique(_ columns: [String])` — Adds a unique index.
+- `foreign: TableBlueprint.foreign(_ column: String, references: String, on table: String, onDelete: ForeignKeyAction)` — Adds a foreign key.
+- `dropColumn: TableBlueprint.dropColumn(_ name: String)` — Drops a column (alter only).
+- `renameColumn: TableBlueprint.renameColumn(_ from: String, to: String)` — Renames a column (alter only).
+- `dropIndex: TableBlueprint.dropIndex(_ name: String)` — Drops an index by name (alter only).
+- `nullable: ColumnDefinition.nullable() -> ColumnDefinition` — Allows NULL.
+- `defaultValue: ColumnDefinition.defaultValue(_ value: any SQLConvertible) -> ColumnDefinition` — Sets a default.
+- `columnUnique: ColumnDefinition.unique() -> ColumnDefinition` — Adds a unique index on this column.
+- `columnIndex: ColumnDefinition.index() -> ColumnDefinition` — Adds an index on this column.
+- `constrained: ColumnDefinition.constrained(_ table: String) -> ColumnDefinition` — Adds a foreign key to table(id).
+- `onDelete: ColumnDefinition.onDelete(_ action: ForeignKeyAction) -> ColumnDefinition` — Sets the ON DELETE action of the foreign key.
+
+**Invariants:**
+- The same blueprint calls give a working table on both dialects, with the type mapping of research.md (iteration 2a).
+
+
+## migrations
+
+Runs forward-only migrations in name order, each in a transaction, under a lock, and records them.
+
+**Depends on:** schema, database, sql
+
+- `makeMigrator: Migrator.init(db: Database, migrations: [any Migration])` — A migrator for these migrations.
+- `problems: Migrator.problems() -> [String]` — The registration problems.
+- `migrate: Migrator.migrate() async throws -> [String]` — Runs the pending migrations.
+- `status: Migrator.status() async throws -> [MigrationStatus]` — The state of every registered migration.
+- `fresh: Migrator.fresh() async throws -> [String]` — Drops every table, then migrates.
+- `migrationErrorDescription: var MigrationError.description: String` — The error text.
+
+**Invariants:**
+- A migration name is recorded only when its transaction commits.
+
+
+## models
+
+Maps Codable structs to tables with the Model protocol: find, create, save, delete, timestamps, and explicit belongsTo and hasMany loading.
+
+**Depends on:** query, database, sql, clock, http
+
+- `table: static var Model.table: String` — The default table name.
+- `modelQuery: static Model.query(_ db: Database) -> Query` — A query on the model table.
+- `all: static Model.all(_ db: Database) async throws -> [Self]` — Every row, in id order.
+- `find: static Model.find(_ db: Database, _ id: Int) async throws -> Self?` — Finds a model by id.
+- `findOrFail: static Model.findOrFail(_ db: Database, _ id: Int) async throws -> Self` — Finds a model by id or fails with 404.
+- `create: static Model.create(_ db: Database, _ model: Self) async throws -> Self` — Saves a new model and returns it with its id.
+- `save: mutating Model.save(_ db: Database) async throws` — Inserts or updates the model.
+- `modelDelete: Model.delete(_ db: Database) async throws` — Deletes the model row.
+- `hasMany: Model.hasMany<C: Model>(_ type: C.Type, foreignKey: String, _ db: Database) async throws -> [C]` — The children of this model.
+- `belongsTo: Model.belongsTo<P: Model>(_ type: P.Type, foreignKey: String, _ db: Database) async throws -> P?` — The parent of this model.
+- `loadHasMany: static Model.loadHasMany<C: Model>(_ type: C.Type, foreignKey: String, for parents: [Self], _ db: Database) async throws -> [Int: [C]]` — The children of many parents in one query.
+- `loadBelongsTo: static Model.loadBelongsTo<P: Model>(_ type: P.Type, foreignKey: String, for children: [Self], _ db: Database) async throws -> [Int: P]` — The parents of many children in one query.
+
+**Invariants:**
+- Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries.
+
+
+## postgres-driver
+
+Implements DatabaseDriver for Postgres with a PostgresNIO connection pool.
+
+**Depends on:** database, sql
+
+- `makePostgres: PostgresDriver.init(url: String, poolSize: Int, logger: Logger) throws(DatabaseError)` — A driver for a postgres:// URL.
+- `pgDialect: var PostgresDriver.dialect: SQLDialect` — The dialect.
+- `pgRun: PostgresDriver.run() async throws` — Runs the connection pool.
+- `pgWithConnection: PostgresDriver.withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T` — Leases one pool connection for the body.
+
+
 ## routing
 
 Builds the route table with a Laravel-style router: verbs, {param} paths, groups (prefix, name, middleware, without, where), named routes and the fallback route.
@@ -350,6 +659,18 @@ Builds the route table with a Laravel-style router: verbs, {param} paths, groups
 - `parameterNames: var Route.parameterNames: [String]` — The {param} names in the path.
 
 
+## sqlite-driver
+
+Implements DatabaseDriver for SQLite with one serialized SQLiteNIO connection.
+
+**Depends on:** database, sql
+
+- `makeSQLite: SQLiteDriver.init(url: String) throws(DatabaseError)` — A driver for a sqlite: URL.
+- `sqliteDialect: var SQLiteDriver.dialect: SQLDialect` — The dialect.
+- `sqliteRun: SQLiteDriver.run() async throws` — Waits until the task is cancelled, then closes the connection.
+- `sqliteWithConnection: SQLiteDriver.withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T` — Gives the body the one connection.
+
+
 ## urls
 
 Generates URLs for named routes and signs and checks temporary signed URLs.
@@ -366,37 +687,6 @@ Generates URLs for named routes and signs and checks temporary signed URLs.
 - `requestURLs: var Request.urls: URLGenerator` — The URL generator of the app.
 - `makeValidateSignature: ValidateSignature.init()` — The signed-URL middleware.
 - `validateSignature: ValidateSignature.handle(_ request: Request, next: Next) async throws -> Response` — Rejects requests without a valid signature.
-
-
-## validation
-
-Validates request input against Laravel-style rules for each field and returns field-keyed error messages.
-
-**Depends on:** http
-
-- `validate: validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [String]]` — Checks input against rules.
-- `validateRequest: Request.validate<T: Validatable>(_ type: T.Type) throws -> T` — Validates the request input, then decodes it.
-- `required: static var Rule.required: Rule` — The field must be present and not empty.
-- `nullable: static var Rule.nullable: Rule` — The field may be null.
-- `sometimes: static var Rule.sometimes: Rule` — Checks the field only when it is present.
-- `string: static var Rule.string: Rule` — The value must be text.
-- `integer: static var Rule.integer: Rule` — The value must be a whole number.
-- `numeric: static var Rule.numeric: Rule` — The value must be a number.
-- `boolean: static var Rule.boolean: Rule` — The value must be a Boolean.
-- `array: static var Rule.array: Rule` — The value must be an array or an object.
-- `email: static var Rule.email: Rule` — The value must be an email address.
-- `url: static var Rule.url: Rule` — The value must be an http or https URL.
-- `uuid: static var Rule.uuid: Rule` — The value must be a UUID.
-- `accepted: static var Rule.accepted: Rule` — The value must be yes, on, 1 or true.
-- `confirmed: static var Rule.confirmed: Rule` — The field must equal <field>_confirmation.
-- `min: static Rule.min(_ value: Double) -> Rule` — A lower size limit.
-- `max: static Rule.max(_ value: Double) -> Rule` — An upper size limit.
-- `between: static Rule.between(_ min: Double, _ max: Double) -> Rule` — A size range (inclusive).
-- `oneOf: static Rule.oneOf(_ values: [String]) -> Rule` — The value must be one of values (Laravel in).
-- `regex: static Rule.regex(_ pattern: String) -> Rule` — The value must match a regular expression.
-- `same: static Rule.same(_ field: String) -> Rule` — The value must equal another field.
-- `custom: static Rule.custom(_ message: String, _ check: @escaping @Sendable (JSONValue) -> Bool) -> Rule` — An app-defined rule.
-- `withMessage: Rule.message(_ text: String) -> Rule` — A copy of the rule with another message.
 
 
 ## error-handling
@@ -496,6 +786,25 @@ Builds the app from Options and packages (env, config, services, routes, middlew
 - `runCommand: App.runCommand(_ arguments: [String], output: CommandOutput) async -> Int32` — Runs a console command.
 - `main: static App.main(_ options: Options, arguments: [String]) async -> Int32` — The entry point: the app binary is also the CLI.
 - `requestApp: var Request.app: App` — The app of a request.
+- `background: Registrar.background(_ name: String, _ run: @escaping @Sendable (App) async throws -> Void)` — Registers a task that runs while the app is alive (for example a connection pool).
+- `shutdown: App.shutdown() async` — Stops the background tasks.
+
+
+## database-package
+
+Adds the database to an app as a Package: the DATABASE_URL connection, the Database service, the connection check, the migrations and the migrate commands.
+
+**Depends on:** kernel, database, postgres-driver, sqlite-driver, migrations, console, http, env, config
+
+- `makePackage: DatabasePackage.init(migrations: [any Migration])` — The package with the app migrations.
+- `name: var DatabasePackage.name: String` — The package name.
+- `register: DatabasePackage.register(_ registrar: Registrar) throws` — Registers the database services, task, check and commands.
+- `appDB: var App.db: Database` — The database of the app.
+
+**Invariants:**
+- migrate prints "Migrated: <name>" for each migration or "Nothing to migrate.", and returns 1 with the error text on a MigrationError.
+- migrate:status prints a table with the columns Migration, Ran? (Yes or Pending) and Batch.
+- migrate:fresh returns 1 with "Refused: APP_ENV is production. Use --force." when APP_ENV is production and --force is not given; otherwise it prints "Dropped all tables." and the migrated names.
 
 
 ## laraswift
@@ -512,7 +821,7 @@ Re-exports the framework modules and runs an app with LeafKit as the default vie
 
 Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.
 
-**Depends on:** kernel, http, session, views, clock
+**Depends on:** clock, database, encryption, http, kernel, query, session, sql, views
 
 - `bootTestApp: static TestApp.boot(_ options: Options, environment: [String: String], override: @escaping @Sendable (Registrar) throws -> Void) async throws(BootError) -> TestApp` — Boots an app for a test.
 - `testApp: var TestApp.app: App` — The booted app.
@@ -535,6 +844,11 @@ Builds an app for each test and drives it with an in-process client (cookie jar,
 - `assertViewHas: TestResponse.assertViewHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse` — Asserts a view data value.
 - `assertHeader: TestResponse.assertHeader(_ name: String, _ value: String) throws(TestFailure) -> TestResponse` — Asserts a header.
 - `assertSessionHas: TestResponse.assertSessionHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse` — Asserts a session value after the request.
+- `testDB: var TestApp.db: Database` — The database of the test app.
+- `assertDatabaseHas: TestApp.assertDatabaseHas(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)` — Asserts that a row has these values.
+- `assertDatabaseMissing: TestApp.assertDatabaseMissing(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)` — Asserts that no row has these values.
+- `assertDatabaseCount: TestApp.assertDatabaseCount(_ table: String, _ count: Int) async throws(TestFailure)` — Asserts the row count of a table.
+- `testShutdown: TestApp.shutdown() async` — Stops the app background tasks.
 
 
 ## Flows
@@ -619,3 +933,59 @@ Builds an app for each test and drives it with an in-process client (cookie jar,
 4. a failing package check stops the boot
 
 **Modules:** kernel, views, routing, console
+
+### migrate: The operator runs the migrations
+
+1. example migrate runs the pending migrations in name order and records them
+2. migrate:status lists them as ran with batch 1
+3. a second migrate prints Nothing to migrate.
+4. a failing migration rolls back, stops the run and returns 1
+
+**Modules:** database-package, migrations, schema, database, sqlite-driver, console, kernel
+
+### crud-models: A handler creates, reads, updates, lists and deletes models
+
+1. create a user with User.create; it gets an id and timestamps
+2. find it, change it and save it; updated_at changes
+3. list users with the query builder and pagination (Laravel JSON)
+4. delete one; findOrFail for its id gives 404
+
+**Modules:** models, query, database, sqlite-driver, database-package, kernel
+
+### transaction: Writes in a transaction commit together or not at all
+
+1. a handler runs two writes in db.transaction and the second throws: neither row is stored
+2. a nested transaction that throws rolls back only its savepoint
+3. an afterCommit callback runs only after the outer commit
+
+**Modules:** database, query, sqlite-driver, database-package, kernel
+
+### database-validation: Form validation checks the database
+
+1. a form post with an email that exists fails unique and redirects back with the error
+2. a post with an unknown team_id fails exists
+3. a JSON client gets 422 with the same messages
+
+**Modules:** database-validation, validation, query, database, kernel
+
+### relationships: Pages show related models without hidden queries
+
+1. the users page lists each user with their posts, loaded in two queries
+2. a post page shows its author (belongsTo)
+
+**Modules:** models, query, database, views, kernel
+
+### database-feature-test: A feature test uses a fresh database
+
+1. TestApp boots the app with SQLite in memory and the migrations run
+2. the test posts a form
+3. assertDatabaseHas finds the row; a second TestApp has an empty database
+
+**Modules:** test-harness, database-package, migrations, sqlite-driver, kernel
+
+### boot-bad-database: Boot reports database problems together with the other problems
+
+1. boot with DATABASE_URL=mysql://x and a duplicate route name: one BootError lists both
+2. boot with a Postgres URL that does not answer: the database check reports it
+
+**Modules:** database-package, postgres-driver, kernel

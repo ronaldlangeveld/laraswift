@@ -1475,7 +1475,7 @@
       "id": "validation",
       "layer": "core",
       "kind": "library",
-      "status": "approved",
+      "status": "draft",
       "responsibility": "Validates request input against Laravel-style rules for each field and returns field-keyed error messages.",
       "dependsOn": [
         "http"
@@ -1500,23 +1500,25 @@
       "api": [
         {
           "name": "validate",
-          "signature": "validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [String]]",
+          "signature": "validate(_ input: JSONValue, rules: [String: [Rule]], services: Services) async throws -> [String: [String]]",
           "doc": "Checks input against rules.",
           "behaviors": [
             "returns an empty dictionary when every rule passes",
             "returns the failed messages for each field, in rule order",
             "applies a rule for \"items.*.name\" to each element and reports the field as \"items.0.name\"",
             "skips the other rules of a field that is missing unless the field has required or accepted",
-            "uses Laravel's English messages and the field name with _ and . as spaces (\"The first name field is required.\")"
+            "uses Laravel's English messages and the field name with _ and . as spaces (\"The first name field is required.\")",
+            "runs the Rule.check checks with the given services and throws the first error that a check throws"
           ]
         },
         {
           "name": "validateRequest",
-          "signature": "Request.validate<T: Validatable>(_ type: T.Type) throws -> T",
+          "signature": "Request.validate<T: Validatable>(_ type: T.Type) async throws -> T",
           "doc": "Validates the request input, then decodes it.",
           "behaviors": [
             "throws ValidationError with all messages when a rule fails",
-            "returns the decoded T when all rules pass"
+            "returns the decoded T when all rules pass",
+            "passes request.services to the rules"
           ],
           "throws": [
             "ValidationError"
@@ -1688,6 +1690,15 @@
           "doc": "A copy of the rule with another message.",
           "behaviors": [
             "replaces :attribute with the field name"
+          ]
+        },
+        {
+          "name": "check",
+          "signature": "static Rule.check(_ message: String, _ check: @escaping @Sendable (JSONValue, Services) async throws -> Bool) -> Rule",
+          "doc": "A rule with an async check that can use the app services (for example the database).",
+          "behaviors": [
+            "fails with message (\":attribute\" is replaced) when check returns false",
+            "is skipped, like the other rules, when the field is missing and not required"
           ]
         }
       ],
@@ -2714,7 +2725,7 @@
       "id": "kernel",
       "layer": "kernel",
       "kind": "library",
-      "status": "approved",
+      "status": "draft",
       "responsibility": "Builds the app from Options and packages (env, config, services, routes, middleware groups, views, commands), runs the startup checks, serves requests on Hummingbird with graceful shutdown, and runs console commands.",
       "dependsOn": [
         "env",
@@ -2977,6 +2988,26 @@
           "behaviors": [
             "returns the App in request.services"
           ]
+        },
+        {
+          "name": "background",
+          "signature": "Registrar.background(_ name: String, _ run: @escaping @Sendable (App) async throws -> Void)",
+          "doc": "Registers a task that runs while the app is alive (for example a connection pool).",
+          "behaviors": [
+            "boot starts each task after the services and before the checks, in registration order",
+            "a task that throws is logged at error level with its name",
+            "when boot throws BootError after the tasks started, it cancels them and waits for them first"
+          ]
+        },
+        {
+          "name": "shutdown",
+          "signature": "App.shutdown() async",
+          "doc": "Stops the background tasks.",
+          "behaviors": [
+            "cancels every background task and waits until each one returns",
+            "a second call returns at once",
+            "serve() calls it after a graceful shutdown, and App.main calls it after the command or the server ends"
+          ]
         }
       ],
       "acknowledge": {
@@ -2989,15 +3020,18 @@
       "id": "test-harness",
       "layer": "kernel",
       "kind": "library",
-      "status": "approved",
+      "status": "draft",
       "responsibility": "Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.",
       "dependsOn": [
-        "kernel",
-        "http",
-        "session",
-        "views",
         "clock",
-        "encryption"
+        "database",
+        "encryption",
+        "http",
+        "kernel",
+        "query",
+        "session",
+        "sql",
+        "views"
       ],
       "packages": [],
       "types": [
@@ -3025,7 +3059,8 @@
           "behaviors": [
             "uses APP_ENV=testing, APP_DEBUG=true, a new APP_KEY, SESSION_DRIVER=memory and no .env file, with environment on top",
             "registers a TestClock as the WallClock",
-            "runs override after the app hooks, so it can replace services with fakes and change middleware"
+            "runs override after the app hooks, so it can replace services with fakes and change middleware",
+            "adds DATABASE_URL=sqlite::memory: and DB_MIGRATE=auto to the default environment, so an app with DatabasePackage gets a fresh, migrated database in each TestApp"
           ],
           "throws": [
             "BootError"
@@ -3221,6 +3256,57 @@
           "throws": [
             "TestFailure"
           ]
+        },
+        {
+          "name": "testDB",
+          "signature": "var TestApp.db: Database",
+          "doc": "The database of the test app.",
+          "behaviors": [
+            "returns the Database service",
+            "stops the test with a clear message when the app has no DatabasePackage"
+          ]
+        },
+        {
+          "name": "assertDatabaseHas",
+          "signature": "TestApp.assertDatabaseHas(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)",
+          "doc": "Asserts that a row has these values.",
+          "behaviors": [
+            "passes when at least one row matches every value (nil matches NULL)",
+            "fails with the table, the values and the row count of the table otherwise"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertDatabaseMissing",
+          "signature": "TestApp.assertDatabaseMissing(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure)",
+          "doc": "Asserts that no row has these values.",
+          "behaviors": [
+            "fails when a row matches every value"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertDatabaseCount",
+          "signature": "TestApp.assertDatabaseCount(_ table: String, _ count: Int) async throws(TestFailure)",
+          "doc": "Asserts the row count of a table.",
+          "behaviors": [
+            "fails with the expected and the real count"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "testShutdown",
+          "signature": "TestApp.shutdown() async",
+          "doc": "Stops the app background tasks.",
+          "behaviors": [
+            "calls app.shutdown()"
+          ]
         }
       ],
       "acknowledge": {
@@ -3285,7 +3371,210 @@
       "status": "draft",
       "responsibility": "Defines SQL values, the Postgres and SQLite dialects (placeholders, quoting, type mapping) and the decoding of result rows into Decodable types.",
       "dependsOn": [],
-      "notes": "Pure: no I/O. The type mapping follows research.md (iteration 2a): Date, UUID, Decimal, Bool and JSON map the same way on both dialects."
+      "notes": "Pure: no I/O. The type mapping follows research.md (iteration 2a). Drivers receive compiled statements and turn SQLValue into their own types.",
+      "types": [
+        {
+          "name": "SQLValue",
+          "definition": "enum: Equatable, Hashable { null, int(Int), double(Double), string(String), bool(Bool), date(Date), uuid(UUID), decimal(Decimal), bytes([UInt8]), json(String) }",
+          "doc": "One SQL value. json holds JSON text."
+        },
+        {
+          "name": "SQLConvertible",
+          "definition": "protocol { var sqlValue: SQLValue { get } }",
+          "doc": "A Swift value that can be a SQL binding."
+        },
+        {
+          "name": "SQLDialect",
+          "definition": "enum { postgres, sqlite }",
+          "doc": "The SQL dialect of a driver."
+        },
+        {
+          "name": "SQLStatement",
+          "definition": "struct: Equatable { sql: String, bindings: [SQLValue] }",
+          "doc": "SQL text with its bindings."
+        },
+        {
+          "name": "SQLRow",
+          "definition": "opaque struct: Equatable",
+          "doc": "One result row: column names and values in result order."
+        },
+        {
+          "name": "SQLError",
+          "definition": "enum: Error, Equatable { bindingCount(expected: Int, actual: Int), decoding(column: String, message: String), encoding(String) }",
+          "doc": "A statement or a row that cannot be converted."
+        }
+      ],
+      "api": [
+        {
+          "name": "sqlValueSelf",
+          "signature": "var SQLValue.sqlValue: SQLValue",
+          "doc": "A SQLValue is its own binding.",
+          "behaviors": [
+            "returns the value unchanged"
+          ]
+        },
+        {
+          "name": "sqlValueInt",
+          "signature": "var Int.sqlValue: SQLValue",
+          "doc": "Int as a binding.",
+          "behaviors": [
+            "returns .int(value) (the implementation adds the SQLConvertible conformance)"
+          ]
+        },
+        {
+          "name": "sqlValueString",
+          "signature": "var String.sqlValue: SQLValue",
+          "doc": "String as a binding.",
+          "behaviors": [
+            "returns .string(value)"
+          ]
+        },
+        {
+          "name": "sqlValueBool",
+          "signature": "var Bool.sqlValue: SQLValue",
+          "doc": "Bool as a binding.",
+          "behaviors": [
+            "returns .bool(value)"
+          ]
+        },
+        {
+          "name": "sqlValueDouble",
+          "signature": "var Double.sqlValue: SQLValue",
+          "doc": "Double as a binding.",
+          "behaviors": [
+            "returns .double(value)"
+          ]
+        },
+        {
+          "name": "sqlValueDate",
+          "signature": "var Date.sqlValue: SQLValue",
+          "doc": "Date as a binding.",
+          "behaviors": [
+            "returns .date(value)"
+          ]
+        },
+        {
+          "name": "sqlValueUUID",
+          "signature": "var UUID.sqlValue: SQLValue",
+          "doc": "UUID as a binding.",
+          "behaviors": [
+            "returns .uuid(value)"
+          ]
+        },
+        {
+          "name": "sqlValueDecimal",
+          "signature": "var Decimal.sqlValue: SQLValue",
+          "doc": "Decimal as a binding.",
+          "behaviors": [
+            "returns .decimal(value)"
+          ]
+        },
+        {
+          "name": "placeholder",
+          "signature": "SQLDialect.placeholder(_ index: Int) -> String",
+          "doc": "The placeholder for the binding at a 1-based index.",
+          "behaviors": [
+            "returns \"$1\", \"$2\" \u2026 for postgres",
+            "returns \"?\" for sqlite"
+          ]
+        },
+        {
+          "name": "quote",
+          "signature": "SQLDialect.quote(_ identifier: String) -> String",
+          "doc": "Quotes a table or column name.",
+          "behaviors": [
+            "quotes each dot-separated part with double quotes: users.email \u2192 \"users\".\"email\"",
+            "doubles a double quote inside a name",
+            "leaves * unquoted (users.* \u2192 \"users\".*)",
+            "keeps an alias: \"name as n\" (any case of AS) \u2192 \"name\" AS \"n\""
+          ]
+        },
+        {
+          "name": "compile",
+          "signature": "SQLDialect.compile(_ statement: SQLStatement) throws(SQLError) -> SQLStatement",
+          "doc": "Turns SQL with ? placeholders into the dialect form.",
+          "behaviors": [
+            "replaces each ? with placeholder(n) in order, but not a ? inside a quoted string or a quoted name",
+            "throws SQLError.bindingCount when the number of ? differs from the number of bindings",
+            "on sqlite stores values as: date \u2192 ISO 8601 UTC text with 6 fraction digits (2026-12-13T10:00:00.000000Z), uuid \u2192 lowercase text, decimal \u2192 text, bool \u2192 int 0 or 1, json \u2192 text",
+            "on postgres keeps every value unchanged"
+          ],
+          "throws": [
+            "SQLError"
+          ]
+        },
+        {
+          "name": "beginTransaction",
+          "signature": "var SQLDialect.beginTransaction: String",
+          "doc": "The statement that starts a transaction.",
+          "behaviors": [
+            "returns \"BEGIN\" for postgres and \"BEGIN IMMEDIATE\" for sqlite, so a SQLite transaction takes the write lock at once"
+          ]
+        },
+        {
+          "name": "makeRow",
+          "signature": "SQLRow.init(columns: [String], values: [SQLValue])",
+          "doc": "A row (drivers make rows).",
+          "behaviors": [
+            "keeps the columns and values in the given order"
+          ]
+        },
+        {
+          "name": "rowColumns",
+          "signature": "var SQLRow.columns: [String]",
+          "doc": "The column names in result order.",
+          "behaviors": [
+            "returns the names as the driver gave them"
+          ]
+        },
+        {
+          "name": "rowValue",
+          "signature": "SQLRow.value(_ column: String) -> SQLValue?",
+          "doc": "The value of one column.",
+          "behaviors": [
+            "returns the value of the first column with exactly this name",
+            "returns nil for an unknown column"
+          ]
+        },
+        {
+          "name": "decodeRow",
+          "signature": "SQLRow.decode<T: Decodable>(_ type: T.Type) throws(SQLError) -> T",
+          "doc": "Decodes the row into a Decodable type.",
+          "behaviors": [
+            "maps snake_case columns to camelCase properties (created_at \u2192 createdAt)",
+            "decodes Date from date, from ISO 8601 text with or without fractions, from \"YYYY-MM-DD HH:MM:SS\" and \"YYYY-MM-DD\" text (UTC), and from int or double Unix seconds",
+            "decodes UUID from uuid or text, Decimal from decimal, text, int or double, Bool from bool or int 0/1, and Int from int",
+            "decodes a nested Decodable, array or dictionary property from json or JSON text",
+            "gives nil for an optional property whose column is null or missing, and throws SQLError.decoding(column:message:) for a non-optional one or a value of the wrong kind"
+          ],
+          "throws": [
+            "SQLError"
+          ]
+        },
+        {
+          "name": "encodeColumns",
+          "signature": "encodeColumns<T: Encodable>(_ value: T) throws(SQLError) -> [String: SQLValue]",
+          "doc": "Encodes an Encodable struct into column values.",
+          "behaviors": [
+            "maps camelCase properties to snake_case column names",
+            "encodes a nil optional property as .null and keeps its column (it does not drop the key)",
+            "encodes Int and the other integer types as .int, Double and Float as .double, String, Bool, Date, UUID and Decimal as their cases",
+            "encodes a nested struct, array or dictionary as .json with its JSON text",
+            "throws SQLError.encoding when the value is not a keyed container (for example a plain Int)"
+          ],
+          "throws": [
+            "SQLError"
+          ]
+        }
+      ],
+      "invariants": [
+        "A Date that compile stores on either dialect and decode reads back equals the original to the microsecond.",
+        "compile never changes a ? inside a quoted string literal or a quoted name.",
+        "sql does no I/O."
+      ],
+      "acknowledge": {
+        "api-size": "One cohesive value layer: the SQLConvertible conformances of the 8 basic types, the dialect, row decoding and column encoding."
+      }
     },
     {
       "id": "database",
@@ -3295,9 +3584,183 @@
       "responsibility": "Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.",
       "dependsOn": [
         "sql",
-        "http"
+        "http",
+        "clock"
       ],
-      "notes": "DatabaseDriver is a protocol that the two driver modules implement; apps and tests can provide others."
+      "notes": "DatabaseDriver is a protocol, so tests can use a recording fake driver. The transaction scope is a task-local value keyed by the driver object.",
+      "types": [
+        {
+          "name": "DatabaseConnection",
+          "definition": "protocol { func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow]; func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int }",
+          "doc": "One driver connection. The SQL is already in the dialect form and the bindings are compiled."
+        },
+        {
+          "name": "DatabaseDriver",
+          "definition": "protocol: AnyObject { var dialect: SQLDialect { get }; func withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T; func run() async throws }",
+          "doc": "A database driver: connections and a run loop that the app runs in the background."
+        },
+        {
+          "name": "DatabaseErrorKind",
+          "definition": "enum { configuration, connection, query, constraint, transaction }",
+          "doc": "The kind of a database failure."
+        },
+        {
+          "name": "DatabaseError",
+          "definition": "struct: Error, Equatable, CustomStringConvertible { kind: DatabaseErrorKind, message: String, sql: String? = nil }",
+          "doc": "A database failure. Drivers turn their library errors into this type."
+        },
+        {
+          "name": "Database",
+          "definition": "opaque struct",
+          "doc": "The database of an app: raw SQL and transactions over one driver."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeDatabase",
+          "signature": "Database.init(driver: any DatabaseDriver, clock: any WallClock)",
+          "doc": "A database over a driver.",
+          "behaviors": [
+            "does not connect; the driver connects on first use"
+          ]
+        },
+        {
+          "name": "dialect",
+          "signature": "var Database.dialect: SQLDialect",
+          "doc": "The dialect of the driver.",
+          "behaviors": [
+            "returns driver.dialect"
+          ]
+        },
+        {
+          "name": "clock",
+          "signature": "var Database.clock: any WallClock",
+          "doc": "The clock for timestamps.",
+          "behaviors": [
+            "returns the clock given to init (models use it for created_at and updated_at)"
+          ]
+        },
+        {
+          "name": "select",
+          "signature": "Database.select<T: Decodable>(_ type: T.Type, _ sql: String, _ bindings: [any SQLConvertible]) async throws -> [T]",
+          "doc": "Runs a query and decodes each row.",
+          "behaviors": [
+            "compiles the SQL with the dialect and decodes each row with SQLRow.decode",
+            "throws SQLError.bindingCount before it calls the driver when the number of ? and bindings differ",
+            "throws the DatabaseError of the driver unchanged"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "selectOne",
+          "signature": "Database.selectOne<T: Decodable>(_ type: T.Type, _ sql: String, _ bindings: [any SQLConvertible]) async throws -> T?",
+          "doc": "Runs a query and decodes the first row.",
+          "behaviors": [
+            "returns nil when there is no row",
+            "decodes only the first row when there are more"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "rows",
+          "signature": "Database.rows(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> [SQLRow]",
+          "doc": "Runs a query and returns the raw rows.",
+          "behaviors": [
+            "returns the rows in result order"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "scalar",
+          "signature": "Database.scalar(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> SQLValue?",
+          "doc": "Runs a query and returns the first column of the first row.",
+          "behaviors": [
+            "returns nil when there is no row"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "execute",
+          "signature": "Database.execute(_ sql: String, _ bindings: [any SQLConvertible]) async throws -> Int",
+          "doc": "Runs a statement and returns the number of changed rows.",
+          "behaviors": [
+            "returns the affected row count of an INSERT, UPDATE or DELETE",
+            "returns 0 for a DDL statement"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "transaction",
+          "signature": "Database.transaction<T: Sendable>(_ body: @Sendable (Database) async throws -> T) async throws -> T",
+          "doc": "Runs the body in a transaction.",
+          "behaviors": [
+            "runs dialect.beginTransaction, the body and COMMIT on one connection, and returns the value of the body",
+            "runs ROLLBACK and rethrows the error when the body throws",
+            "a nested call runs SAVEPOINT sp1 and RELEASE SAVEPOINT sp1 (sp2 for the next level), and ROLLBACK TO SAVEPOINT sp1 when its body throws; the outer transaction continues",
+            "inside the body, every Database over the same driver (also request.db) uses the transaction connection (task-local), so it sees the uncommitted rows and cannot wait for a second connection"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "afterCommit",
+          "signature": "Database.afterCommit(_ callback: @escaping @Sendable () async -> Void) async",
+          "doc": "Runs a callback after the transaction commits.",
+          "behaviors": [
+            "inside a transaction, runs the callback after the outermost COMMIT, in registration order",
+            "drops the callback when the outermost transaction rolls back, or when the savepoint in which it was registered rolls back",
+            "outside a transaction, runs the callback at once"
+          ]
+        },
+        {
+          "name": "inTransaction",
+          "signature": "var Database.inTransaction: Bool",
+          "doc": "Tells if the current task is inside a transaction of this driver.",
+          "behaviors": [
+            "is true only inside a transaction body"
+          ]
+        },
+        {
+          "name": "requestDB",
+          "signature": "var Request.db: Database",
+          "doc": "The database of the app.",
+          "behaviors": [
+            "returns the Database from request.services",
+            "stops the process with \"Database is not registered. Add DatabasePackage to Options.packages.\" when the service is missing"
+          ]
+        },
+        {
+          "name": "errorDescription",
+          "signature": "var DatabaseError.description: String",
+          "doc": "The error text for logs.",
+          "behaviors": [
+            "returns the message, and \" (SQL: \u2026)\" when sql is set"
+          ]
+        }
+      ],
+      "invariants": [
+        "Values are always bindings; Database never writes a value into the SQL text.",
+        "Two Database values over different drivers never share a transaction."
+      ],
+      "acknowledge": {
+        "api-size": "The raw SQL surface (select, selectOne, rows, scalar, execute) plus transactions; each is one Laravel DB facade call."
+      }
     },
     {
       "id": "postgres-driver",
@@ -3310,9 +3773,65 @@
         "sql"
       ],
       "packages": [
-        "github.com/vapor/postgres-nio"
+        "github.com/vapor/postgres-nio",
+        "github.com/apple/swift-log"
       ],
-      "allowSideEffects": true
+      "allowSideEffects": true,
+      "types": [
+        {
+          "name": "PostgresDriver",
+          "definition": "opaque final class: DatabaseDriver",
+          "doc": "A Postgres driver with a PostgresNIO connection pool."
+        }
+      ],
+      "api": [
+        {
+          "name": "makePostgres",
+          "signature": "PostgresDriver.init(url: String, poolSize: Int, logger: Logger) throws(DatabaseError)",
+          "doc": "A driver for a postgres:// URL.",
+          "behaviors": [
+            "accepts postgres:// and postgresql:// URLs with user, password (percent-decoded), host, port (default 5432) and the database name as the path",
+            "reads the sslmode query value: disable (default), require or verify-full",
+            "throws DatabaseError (kind configuration) for another scheme, a missing host, user or database, a bad port, an unknown sslmode or a poolSize below 1",
+            "does not connect"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "pgDialect",
+          "signature": "var PostgresDriver.dialect: SQLDialect",
+          "doc": "The dialect.",
+          "behaviors": [
+            "returns .postgres"
+          ]
+        },
+        {
+          "name": "pgRun",
+          "signature": "PostgresDriver.run() async throws",
+          "doc": "Runs the connection pool.",
+          "behaviors": [
+            "runs the pool until the task is cancelled, then closes the connections",
+            "withConnection works only while run() is active"
+          ]
+        },
+        {
+          "name": "pgWithConnection",
+          "signature": "PostgresDriver.withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T",
+          "doc": "Leases one pool connection for the body.",
+          "behaviors": [
+            "gives the body one connection and returns it to the pool afterwards, also when the body throws",
+            "binds int as int8, double as float8, string as text, bool, date as timestamptz, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL",
+            "reads int2/int4/int8 as .int, float4/float8 as .double, numeric as .decimal, text/varchar/char/name as .string, bool, timestamp/timestamptz/date as .date, uuid, bytea as .bytes, json/jsonb as .json, and any other type as .string",
+            "throws DatabaseError with kind connection when it cannot connect, constraint for SQLSTATE class 23, and query for other server errors, with the server message and the SQL"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        }
+      ],
+      "notes": "Integration tests run only when DATABASE_TEST_URL is set (Docker Postgres); without it they are skipped, so the normal test run needs no Docker."
     },
     {
       "id": "sqlite-driver",
@@ -3327,7 +3846,61 @@
       "packages": [
         "github.com/vapor/sqlite-nio"
       ],
-      "allowSideEffects": true
+      "allowSideEffects": true,
+      "types": [
+        {
+          "name": "SQLiteDriver",
+          "definition": "opaque final class: DatabaseDriver",
+          "doc": "A SQLite driver with one serialized SQLiteNIO connection."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeSQLite",
+          "signature": "SQLiteDriver.init(url: String) throws(DatabaseError)",
+          "doc": "A driver for a sqlite: URL.",
+          "behaviors": [
+            "accepts sqlite::memory: (an in-memory database), sqlite:<path> and sqlite://<path>, with a relative or absolute file path",
+            "throws DatabaseError (kind configuration) for another scheme or an empty path",
+            "does not open the database"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "sqliteDialect",
+          "signature": "var SQLiteDriver.dialect: SQLDialect",
+          "doc": "The dialect.",
+          "behaviors": [
+            "returns .sqlite"
+          ]
+        },
+        {
+          "name": "sqliteRun",
+          "signature": "SQLiteDriver.run() async throws",
+          "doc": "Waits until the task is cancelled, then closes the connection.",
+          "behaviors": [
+            "returns after it closes the connection when the task is cancelled"
+          ]
+        },
+        {
+          "name": "sqliteWithConnection",
+          "signature": "SQLiteDriver.withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T",
+          "doc": "Gives the body the one connection.",
+          "behaviors": [
+            "opens the database on first use, then sets PRAGMA foreign_keys = ON, busy_timeout = 5000 and (for a file) journal_mode = WAL",
+            "runs one body at a time: a second caller waits until the first body returns, in FIFO order",
+            "reads integer as .int, float as .double, text as .string, blob as .bytes and null as .null",
+            "execute returns the number of rows that the statement changed",
+            "throws DatabaseError with kind constraint for SQLITE_CONSTRAINT errors and query for other errors, with the SQLite message and the SQL"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        }
+      ],
+      "notes": "One connection, so sqlite::memory: keeps its data for the life of the driver and two callers never see different databases."
     },
     {
       "id": "query",
@@ -3339,7 +3912,501 @@
         "database",
         "sql",
         "http"
-      ]
+      ],
+      "types": [
+        {
+          "name": "Query",
+          "definition": "opaque struct",
+          "doc": "An immutable Laravel-style query on one table."
+        },
+        {
+          "name": "SortDirection",
+          "definition": "enum { asc, desc }",
+          "doc": "The sort order."
+        },
+        {
+          "name": "Pagination",
+          "definition": "struct: Equatable { currentPage: Int, perPage: Int, total: Int?, path: String, query: [String: String], hasMorePages: Bool }",
+          "doc": "The page data of a paginated query. total is nil for simplePaginate."
+        }
+      ],
+      "api": [
+        {
+          "name": "table",
+          "signature": "Database.table(_ name: String) -> Query",
+          "doc": "A query on a table.",
+          "behaviors": [
+            "returns a query that selects * from the table"
+          ]
+        },
+        {
+          "name": "select",
+          "signature": "Query.select(_ columns: [String]) -> Query",
+          "doc": "Sets the columns.",
+          "behaviors": [
+            "replaces the column list; each column is quoted with the dialect"
+          ]
+        },
+        {
+          "name": "selectRaw",
+          "signature": "Query.selectRaw(_ expression: String) -> Query",
+          "doc": "Adds a raw select expression.",
+          "behaviors": [
+            "adds the expression unchanged after the other columns (for example \"count(*) as total\")"
+          ]
+        },
+        {
+          "name": "whereEquals",
+          "signature": "Query.where(_ column: String, _ value: (any SQLConvertible)?) -> Query",
+          "doc": "Adds column = value.",
+          "behaviors": [
+            "adds \"column\" = ? joined with AND",
+            "adds \"column\" IS NULL when value is nil"
+          ]
+        },
+        {
+          "name": "whereOperator",
+          "signature": "Query.where(_ column: String, _ op: String, _ value: (any SQLConvertible)?) -> Query",
+          "doc": "Adds column op value.",
+          "behaviors": [
+            "accepts the operators =, !=, <>, <, <=, >, >=, like and not like (any case)",
+            "an unknown operator makes the query throw DatabaseError (kind query) when it runs"
+          ]
+        },
+        {
+          "name": "orWhereEquals",
+          "signature": "Query.orWhere(_ column: String, _ value: (any SQLConvertible)?) -> Query",
+          "doc": "Adds OR column = value.",
+          "behaviors": [
+            "joins the condition with OR"
+          ]
+        },
+        {
+          "name": "orWhereOperator",
+          "signature": "Query.orWhere(_ column: String, _ op: String, _ value: (any SQLConvertible)?) -> Query",
+          "doc": "Adds OR column op value.",
+          "behaviors": [
+            "joins the condition with OR"
+          ]
+        },
+        {
+          "name": "whereGroup",
+          "signature": "Query.where(_ group: @Sendable (Query) -> Query) -> Query",
+          "doc": "Adds a nested group of conditions.",
+          "behaviors": [
+            "puts the conditions that the closure adds in parentheses, joined with AND",
+            "adds nothing when the closure adds no condition"
+          ]
+        },
+        {
+          "name": "orWhereGroup",
+          "signature": "Query.orWhere(_ group: @Sendable (Query) -> Query) -> Query",
+          "doc": "Adds OR a nested group.",
+          "behaviors": [
+            "joins the group with OR"
+          ]
+        },
+        {
+          "name": "whereIn",
+          "signature": "Query.whereIn(_ column: String, _ values: [any SQLConvertible]) -> Query",
+          "doc": "Adds column IN (\u2026).",
+          "behaviors": [
+            "adds one binding for each value",
+            "an empty list matches no row (0 = 1)"
+          ]
+        },
+        {
+          "name": "whereNotIn",
+          "signature": "Query.whereNotIn(_ column: String, _ values: [any SQLConvertible]) -> Query",
+          "doc": "Adds column NOT IN (\u2026).",
+          "behaviors": [
+            "an empty list matches every row"
+          ]
+        },
+        {
+          "name": "whereNull",
+          "signature": "Query.whereNull(_ column: String) -> Query",
+          "doc": "Adds column IS NULL.",
+          "behaviors": [
+            "joins with AND"
+          ]
+        },
+        {
+          "name": "whereNotNull",
+          "signature": "Query.whereNotNull(_ column: String) -> Query",
+          "doc": "Adds column IS NOT NULL.",
+          "behaviors": [
+            "joins with AND"
+          ]
+        },
+        {
+          "name": "whereBetween",
+          "signature": "Query.whereBetween(_ column: String, _ low: any SQLConvertible, _ high: any SQLConvertible) -> Query",
+          "doc": "Adds column BETWEEN low AND high.",
+          "behaviors": [
+            "includes both ends"
+          ]
+        },
+        {
+          "name": "join",
+          "signature": "Query.join(_ table: String, _ first: String, _ op: String, _ second: String) -> Query",
+          "doc": "Adds an INNER JOIN.",
+          "behaviors": [
+            "adds INNER JOIN \"table\" ON \"first\" op \"second\"",
+            "accepts the same operators as where"
+          ]
+        },
+        {
+          "name": "leftJoin",
+          "signature": "Query.leftJoin(_ table: String, _ first: String, _ op: String, _ second: String) -> Query",
+          "doc": "Adds a LEFT JOIN.",
+          "behaviors": [
+            "adds LEFT JOIN \"table\" ON \"first\" op \"second\""
+          ]
+        },
+        {
+          "name": "orderBy",
+          "signature": "Query.orderBy(_ column: String, _ direction: SortDirection) -> Query",
+          "doc": "Adds a sort column.",
+          "behaviors": [
+            "adds the columns in call order"
+          ]
+        },
+        {
+          "name": "groupBy",
+          "signature": "Query.groupBy(_ columns: [String]) -> Query",
+          "doc": "Adds GROUP BY.",
+          "behaviors": [
+            "adds the columns in call order"
+          ]
+        },
+        {
+          "name": "having",
+          "signature": "Query.having(_ column: String, _ op: String, _ value: any SQLConvertible) -> Query",
+          "doc": "Adds a HAVING condition.",
+          "behaviors": [
+            "joins HAVING conditions with AND"
+          ]
+        },
+        {
+          "name": "limit",
+          "signature": "Query.limit(_ count: Int) -> Query",
+          "doc": "Sets LIMIT.",
+          "behaviors": [
+            "replaces an earlier limit"
+          ]
+        },
+        {
+          "name": "offset",
+          "signature": "Query.offset(_ count: Int) -> Query",
+          "doc": "Sets OFFSET.",
+          "behaviors": [
+            "replaces an earlier offset"
+          ]
+        },
+        {
+          "name": "toSQL",
+          "signature": "Query.toSQL() -> SQLStatement",
+          "doc": "The SELECT statement with ? placeholders.",
+          "behaviors": [
+            "writes SELECT columns FROM table, joins, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT and OFFSET in this order",
+            "quotes every name with the dialect and puts every value in bindings"
+          ]
+        },
+        {
+          "name": "get",
+          "signature": "Query.get<T: Decodable>(_ type: T.Type) async throws -> [T]",
+          "doc": "Runs the query and decodes the rows.",
+          "behaviors": [
+            "returns the rows in result order"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "first",
+          "signature": "Query.first<T: Decodable>(_ type: T.Type) async throws -> T?",
+          "doc": "Runs the query with LIMIT 1.",
+          "behaviors": [
+            "returns nil when there is no row"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "find",
+          "signature": "Query.find<T: Decodable>(_ type: T.Type, _ id: any SQLConvertible) async throws -> T?",
+          "doc": "Finds a row by its id column.",
+          "behaviors": [
+            "adds \"id\" = id and LIMIT 1",
+            "returns nil for an unknown id"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "rowsQuery",
+          "signature": "Query.rows() async throws -> [SQLRow]",
+          "doc": "Runs the query and returns raw rows.",
+          "behaviors": [
+            "returns the rows in result order"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "value",
+          "signature": "Query.value(_ column: String) async throws -> SQLValue?",
+          "doc": "The column of the first row.",
+          "behaviors": [
+            "returns nil when there is no row"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "pluck",
+          "signature": "Query.pluck(_ column: String) async throws -> [SQLValue]",
+          "doc": "One column of every row.",
+          "behaviors": [
+            "returns the values in result order"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "count",
+          "signature": "Query.count() async throws -> Int",
+          "doc": "Counts the rows.",
+          "behaviors": [
+            "runs SELECT count(*) with the same conditions and ignores the limit, offset and order"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "exists",
+          "signature": "Query.exists() async throws -> Bool",
+          "doc": "Tells if a row matches.",
+          "behaviors": [
+            "returns true when at least one row matches"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "min",
+          "signature": "Query.min(_ column: String) async throws -> SQLValue?",
+          "doc": "The smallest value.",
+          "behaviors": [
+            "returns nil when no row matches"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "max",
+          "signature": "Query.max(_ column: String) async throws -> SQLValue?",
+          "doc": "The largest value.",
+          "behaviors": [
+            "returns nil when no row matches"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "sum",
+          "signature": "Query.sum(_ column: String) async throws -> SQLValue?",
+          "doc": "The sum.",
+          "behaviors": [
+            "returns nil when no row matches"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "avg",
+          "signature": "Query.avg(_ column: String) async throws -> Double?",
+          "doc": "The average.",
+          "behaviors": [
+            "returns nil when no row matches",
+            "converts an int or decimal result to Double"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "insert",
+          "signature": "Query.insert(_ values: [String: (any SQLConvertible)?]) async throws",
+          "doc": "Inserts one row.",
+          "behaviors": [
+            "writes the columns in name order",
+            "a nil value inserts NULL"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "insertRows",
+          "signature": "Query.insert(rows: [[String: (any SQLConvertible)?]]) async throws",
+          "doc": "Inserts rows in one statement.",
+          "behaviors": [
+            "writes one INSERT with one VALUES group for each row",
+            "does nothing for an empty list",
+            "throws DatabaseError (kind query) when the rows have different keys"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "insertGetId",
+          "signature": "Query.insertGetId(_ values: [String: (any SQLConvertible)?]) async throws -> Int",
+          "doc": "Inserts one row and returns its id.",
+          "behaviors": [
+            "uses RETURNING \"id\" on both dialects"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "update",
+          "signature": "Query.update(_ values: [String: (any SQLConvertible)?]) async throws -> Int",
+          "doc": "Updates the matching rows.",
+          "behaviors": [
+            "applies the where conditions and returns the changed row count",
+            "a nil value sets NULL"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "delete",
+          "signature": "Query.delete() async throws -> Int",
+          "doc": "Deletes the matching rows.",
+          "behaviors": [
+            "applies the where conditions and returns the deleted row count",
+            "without a condition deletes every row"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "upsert",
+          "signature": "Query.upsert(_ rows: [[String: (any SQLConvertible)?]], uniqueBy: [String], update: [String]) async throws -> Int",
+          "doc": "Inserts rows or updates them on a conflict.",
+          "behaviors": [
+            "writes INSERT \u2026 ON CONFLICT (uniqueBy) DO UPDATE SET column = excluded.column for each update column (the same SQL on both dialects)",
+            "returns the affected row count"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "increment",
+          "signature": "Query.increment(_ column: String, by amount: Int) async throws -> Int",
+          "doc": "Adds to a column.",
+          "behaviors": [
+            "sets column = column + amount on the matching rows and returns the changed row count"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "decrement",
+          "signature": "Query.decrement(_ column: String, by amount: Int) async throws -> Int",
+          "doc": "Subtracts from a column.",
+          "behaviors": [
+            "sets column = column - amount on the matching rows"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "paginate",
+          "signature": "Query.paginate<T: Decodable>(_ type: T.Type, perPage: Int, request: Request) async throws -> (items: [T], page: Pagination)",
+          "doc": "One page of rows, with the total.",
+          "behaviors": [
+            "reads the page from the request's page query value; a missing, invalid or smaller value than 1 gives page 1",
+            "runs count() for the total and the query with LIMIT perPage and OFFSET (page - 1) * perPage",
+            "sets path to the request path and query to the other query values, and hasMorePages to page < last page"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "simplePaginate",
+          "signature": "Query.simplePaginate<T: Decodable>(_ type: T.Type, perPage: Int, request: Request) async throws -> (items: [T], page: Pagination)",
+          "doc": "One page of rows, without a count.",
+          "behaviors": [
+            "fetches perPage + 1 rows to set hasMorePages and returns at most perPage items",
+            "sets total to nil"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "paginationJSON",
+          "signature": "Pagination.json<T: Encodable>(_ items: [T]) throws -> JSONValue",
+          "doc": "Laravel's pagination JSON for these items.",
+          "behaviors": [
+            "writes current_page, data, first_page_url, from, last_page, last_page_url, links, next_page_url, path, per_page, prev_page_url, to and total, as Laravel does",
+            "leaves out last_page, last_page_url and total when total is nil (simplePaginate)",
+            "writes the page URLs as path?page=n with the other query values kept in name order",
+            "writes links as [{url, label, active}] with \u00ab Previous, the page numbers and Next \u00bb"
+          ]
+        }
+      ],
+      "invariants": [
+        "Every Query method that returns a Query returns a new value; the receiver does not change.",
+        "Names are always quoted with the dialect and values are always bindings, so input can never change the SQL structure (except selectRaw, which is for developer text only)."
+      ],
+      "acknowledge": {
+        "api-size": "Laravel's query builder is one cohesive surface: the clauses, the reads, the aggregates, the writes and pagination of one query type."
+      }
     },
     {
       "id": "models",
@@ -3353,7 +4420,175 @@
         "sql",
         "clock",
         "http"
-      ]
+      ],
+      "types": [
+        {
+          "name": "Model",
+          "definition": "protocol: Codable { static var table: String { get }; var id: Int? { get set } }",
+          "doc": "A Codable struct stored in one table. id is nil before the first save."
+        },
+        {
+          "name": "Timestamped",
+          "definition": "protocol: Model { var createdAt: Date? { get set }; var updatedAt: Date? { get set } }",
+          "doc": "A model with created_at and updated_at columns that save sets."
+        }
+      ],
+      "api": [
+        {
+          "name": "table",
+          "signature": "static var Model.table: String",
+          "doc": "The default table name.",
+          "behaviors": [
+            "returns the plural snake_case of the type name: User \u2192 users, BlogPost \u2192 blog_posts, Category \u2192 categories, Box \u2192 boxes",
+            "a model can declare its own static table"
+          ]
+        },
+        {
+          "name": "modelQuery",
+          "signature": "static Model.query(_ db: Database) -> Query",
+          "doc": "A query on the model table.",
+          "behaviors": [
+            "returns db.table(table)"
+          ]
+        },
+        {
+          "name": "all",
+          "signature": "static Model.all(_ db: Database) async throws -> [Self]",
+          "doc": "Every row, in id order.",
+          "behaviors": [
+            "returns an empty list for an empty table"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "find",
+          "signature": "static Model.find(_ db: Database, _ id: Int) async throws -> Self?",
+          "doc": "Finds a model by id.",
+          "behaviors": [
+            "returns nil for an unknown id"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "findOrFail",
+          "signature": "static Model.findOrFail(_ db: Database, _ id: Int) async throws -> Self",
+          "doc": "Finds a model by id or fails with 404.",
+          "behaviors": [
+            "throws HTTPError 404 with \"No query results for model User 7.\" (the type name and the id) for an unknown id"
+          ],
+          "throws": [
+            "HTTPError",
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "create",
+          "signature": "static Model.create(_ db: Database, _ model: Self) async throws -> Self",
+          "doc": "Saves a new model and returns it with its id.",
+          "behaviors": [
+            "works as save on a copy and returns the copy"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "save",
+          "signature": "mutating Model.save(_ db: Database) async throws",
+          "doc": "Inserts or updates the model.",
+          "behaviors": [
+            "inserts every column except id when id is nil, and sets id from RETURNING \"id\"",
+            "updates every column except id by id when id is set",
+            "for a Timestamped model sets updatedAt to db.clock.now(), and createdAt too on insert when it is nil",
+            "throws DatabaseError (kind query, \"No row with id 7 in users.\") when an update changes no row"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "modelDelete",
+          "signature": "Model.delete(_ db: Database) async throws",
+          "doc": "Deletes the model row.",
+          "behaviors": [
+            "deletes the row with this id",
+            "does nothing when id is nil"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "hasMany",
+          "signature": "Model.hasMany<C: Model>(_ type: C.Type, foreignKey: String, _ db: Database) async throws -> [C]",
+          "doc": "The children of this model.",
+          "behaviors": [
+            "returns the C rows whose foreignKey equals id, in id order",
+            "returns an empty list when id is nil, without a query"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "belongsTo",
+          "signature": "Model.belongsTo<P: Model>(_ type: P.Type, foreignKey: String, _ db: Database) async throws -> P?",
+          "doc": "The parent of this model.",
+          "behaviors": [
+            "reads the foreignKey column of this model and finds the P with that id",
+            "returns nil without a query when the foreign key is null"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "loadHasMany",
+          "signature": "static Model.loadHasMany<C: Model>(_ type: C.Type, foreignKey: String, for parents: [Self], _ db: Database) async throws -> [Int: [C]]",
+          "doc": "The children of many parents in one query.",
+          "behaviors": [
+            "runs one query with whereIn on the parent ids",
+            "returns an entry for every parent id; it is empty when the parent has no child",
+            "runs no query for an empty list"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "loadBelongsTo",
+          "signature": "static Model.loadBelongsTo<P: Model>(_ type: P.Type, foreignKey: String, for children: [Self], _ db: Database) async throws -> [Int: P]",
+          "doc": "The parents of many children in one query.",
+          "behaviors": [
+            "runs one query with whereIn on the distinct foreign keys and returns the parents by id",
+            "runs no query when no child has a foreign key"
+          ],
+          "throws": [
+            "SQLError",
+            "DatabaseError"
+          ]
+        }
+      ],
+      "invariants": [
+        "Relations are never loaded by a hidden query: only hasMany, belongsTo, loadHasMany and loadBelongsTo run relation queries."
+      ],
+      "acknowledge": {
+        "api-size": "The model surface: the table, lookups, writes and the two relation kinds (one model and many models)."
+      },
+      "notes": "No macro (D-011). Relations are not stored on the struct: loadHasMany and loadBelongsTo return dictionaries by id, which a handler puts into view data or a response type."
     },
     {
       "id": "schema",
@@ -3362,8 +4597,363 @@
       "status": "draft",
       "responsibility": "Builds portable CREATE, ALTER and DROP statements for tables, columns, indexes and foreign keys in both dialects.",
       "dependsOn": [
+        "database",
         "sql"
-      ]
+      ],
+      "types": [
+        {
+          "name": "Schema",
+          "definition": "opaque struct",
+          "doc": "Runs portable DDL statements on a database."
+        },
+        {
+          "name": "TableBlueprint",
+          "definition": "opaque final class",
+          "doc": "The columns, indexes and keys of one create or alter call."
+        },
+        {
+          "name": "ColumnDefinition",
+          "definition": "opaque final class",
+          "doc": "One column with its modifiers."
+        },
+        {
+          "name": "ForeignKeyAction",
+          "definition": "enum { cascade, restrict, setNull, noAction }",
+          "doc": "The ON DELETE action of a foreign key."
+        },
+        {
+          "name": "SchemaError",
+          "definition": "enum: Error, Equatable { unsupported(String) }",
+          "doc": "A schema change that the dialect cannot do."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeSchema",
+          "signature": "Schema.init(_ db: Database)",
+          "doc": "The schema of a database.",
+          "behaviors": [
+            "runs its statements on db"
+          ]
+        },
+        {
+          "name": "schemaDB",
+          "signature": "var Schema.db: Database",
+          "doc": "The database, for data changes in a migration.",
+          "behaviors": [
+            "returns the db given to init"
+          ]
+        },
+        {
+          "name": "create",
+          "signature": "Schema.create(_ table: String, _ body: (TableBlueprint) -> Void) async throws",
+          "doc": "Creates a table.",
+          "behaviors": [
+            "runs CREATE TABLE with the columns, primary key, unique and foreign key constraints, then CREATE INDEX for each index",
+            "names indexes <table>_<columns>_index and unique indexes <table>_<columns>_unique, as Laravel does"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "alter",
+          "signature": "Schema.table(_ table: String, _ body: (TableBlueprint) -> Void) async throws",
+          "doc": "Changes a table.",
+          "behaviors": [
+            "adds the new columns with ALTER TABLE \u2026 ADD COLUMN, one statement each",
+            "adds and drops the indexes, and drops and renames the columns",
+            "throws SchemaError.unsupported on sqlite when the body adds a foreign key to an existing table"
+          ],
+          "throws": [
+            "SchemaError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "drop",
+          "signature": "Schema.drop(_ table: String) async throws",
+          "doc": "Drops a table.",
+          "behaviors": [
+            "throws the DatabaseError when the table does not exist"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "dropIfExists",
+          "signature": "Schema.dropIfExists(_ table: String) async throws",
+          "doc": "Drops a table if it exists.",
+          "behaviors": [
+            "does nothing for a missing table"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "rename",
+          "signature": "Schema.rename(_ from: String, to: String) async throws",
+          "doc": "Renames a table.",
+          "behaviors": [
+            "runs ALTER TABLE \u2026 RENAME TO"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "hasTable",
+          "signature": "Schema.hasTable(_ name: String) async throws -> Bool",
+          "doc": "Tells if a table exists.",
+          "behaviors": [
+            "reads information_schema on postgres and sqlite_master on sqlite"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "hasColumn",
+          "signature": "Schema.hasColumn(_ table: String, _ column: String) async throws -> Bool",
+          "doc": "Tells if a column exists.",
+          "behaviors": [
+            "returns false for a missing table"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "dropAllTables",
+          "signature": "Schema.dropAllTables() async throws",
+          "doc": "Drops every table.",
+          "behaviors": [
+            "drops every table of the current schema with CASCADE on postgres",
+            "on sqlite turns foreign keys off, drops every table except sqlite_ internal tables, then turns them on again"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "id",
+          "signature": "TableBlueprint.id() -> ColumnDefinition",
+          "doc": "An auto-increment bigint primary key named id.",
+          "behaviors": [
+            "writes bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY on postgres and INTEGER PRIMARY KEY AUTOINCREMENT on sqlite"
+          ]
+        },
+        {
+          "name": "string",
+          "signature": "TableBlueprint.string(_ name: String) -> ColumnDefinition",
+          "doc": "A varchar(255) column.",
+          "behaviors": [
+            "writes varchar(255) on postgres and TEXT on sqlite",
+            "columns are NOT NULL unless nullable() is called"
+          ]
+        },
+        {
+          "name": "text",
+          "signature": "TableBlueprint.text(_ name: String) -> ColumnDefinition",
+          "doc": "A text column.",
+          "behaviors": [
+            "writes TEXT on both dialects"
+          ]
+        },
+        {
+          "name": "integer",
+          "signature": "TableBlueprint.integer(_ name: String) -> ColumnDefinition",
+          "doc": "An integer column.",
+          "behaviors": [
+            "writes integer on postgres and INTEGER on sqlite"
+          ]
+        },
+        {
+          "name": "bigInteger",
+          "signature": "TableBlueprint.bigInteger(_ name: String) -> ColumnDefinition",
+          "doc": "A bigint column.",
+          "behaviors": [
+            "writes bigint on postgres and INTEGER on sqlite"
+          ]
+        },
+        {
+          "name": "boolean",
+          "signature": "TableBlueprint.boolean(_ name: String) -> ColumnDefinition",
+          "doc": "A boolean column.",
+          "behaviors": [
+            "writes boolean on postgres and INTEGER on sqlite"
+          ]
+        },
+        {
+          "name": "decimal",
+          "signature": "TableBlueprint.decimal(_ name: String, precision: Int, scale: Int) -> ColumnDefinition",
+          "doc": "An exact decimal column.",
+          "behaviors": [
+            "writes numeric(precision, scale) on postgres and TEXT on sqlite"
+          ]
+        },
+        {
+          "name": "double",
+          "signature": "TableBlueprint.double(_ name: String) -> ColumnDefinition",
+          "doc": "A double column.",
+          "behaviors": [
+            "writes double precision on postgres and REAL on sqlite"
+          ]
+        },
+        {
+          "name": "date",
+          "signature": "TableBlueprint.date(_ name: String) -> ColumnDefinition",
+          "doc": "A date column.",
+          "behaviors": [
+            "writes date on postgres and TEXT on sqlite"
+          ]
+        },
+        {
+          "name": "timestamp",
+          "signature": "TableBlueprint.timestamp(_ name: String) -> ColumnDefinition",
+          "doc": "A timestamp column.",
+          "behaviors": [
+            "writes timestamptz on postgres and TEXT on sqlite"
+          ]
+        },
+        {
+          "name": "timestamps",
+          "signature": "TableBlueprint.timestamps()",
+          "doc": "The nullable created_at and updated_at columns.",
+          "behaviors": [
+            "adds two nullable timestamp columns"
+          ]
+        },
+        {
+          "name": "json",
+          "signature": "TableBlueprint.json(_ name: String) -> ColumnDefinition",
+          "doc": "A JSON column.",
+          "behaviors": [
+            "writes jsonb on postgres and TEXT on sqlite"
+          ]
+        },
+        {
+          "name": "uuid",
+          "signature": "TableBlueprint.uuid(_ name: String) -> ColumnDefinition",
+          "doc": "A UUID column.",
+          "behaviors": [
+            "writes uuid on postgres and TEXT on sqlite"
+          ]
+        },
+        {
+          "name": "foreignId",
+          "signature": "TableBlueprint.foreignId(_ name: String) -> ColumnDefinition",
+          "doc": "A bigint column for a foreign key.",
+          "behaviors": [
+            "writes bigint on postgres and INTEGER on sqlite"
+          ]
+        },
+        {
+          "name": "index",
+          "signature": "TableBlueprint.index(_ columns: [String])",
+          "doc": "Adds an index.",
+          "behaviors": [
+            "names it <table>_<columns>_index"
+          ]
+        },
+        {
+          "name": "unique",
+          "signature": "TableBlueprint.unique(_ columns: [String])",
+          "doc": "Adds a unique index.",
+          "behaviors": [
+            "names it <table>_<columns>_unique"
+          ]
+        },
+        {
+          "name": "foreign",
+          "signature": "TableBlueprint.foreign(_ column: String, references: String, on table: String, onDelete: ForeignKeyAction)",
+          "doc": "Adds a foreign key.",
+          "behaviors": [
+            "writes FOREIGN KEY (column) REFERENCES table (references) ON DELETE action"
+          ]
+        },
+        {
+          "name": "dropColumn",
+          "signature": "TableBlueprint.dropColumn(_ name: String)",
+          "doc": "Drops a column (alter only).",
+          "behaviors": [
+            "runs ALTER TABLE \u2026 DROP COLUMN"
+          ]
+        },
+        {
+          "name": "renameColumn",
+          "signature": "TableBlueprint.renameColumn(_ from: String, to: String)",
+          "doc": "Renames a column (alter only).",
+          "behaviors": [
+            "runs ALTER TABLE \u2026 RENAME COLUMN \u2026 TO \u2026"
+          ]
+        },
+        {
+          "name": "dropIndex",
+          "signature": "TableBlueprint.dropIndex(_ name: String)",
+          "doc": "Drops an index by name (alter only).",
+          "behaviors": [
+            "runs DROP INDEX"
+          ]
+        },
+        {
+          "name": "nullable",
+          "signature": "ColumnDefinition.nullable() -> ColumnDefinition",
+          "doc": "Allows NULL.",
+          "behaviors": [
+            "removes NOT NULL"
+          ]
+        },
+        {
+          "name": "defaultValue",
+          "signature": "ColumnDefinition.defaultValue(_ value: any SQLConvertible) -> ColumnDefinition",
+          "doc": "Sets a default.",
+          "behaviors": [
+            "writes DEFAULT with the value as a SQL literal in the dialect storage form (strings quoted, quotes doubled)"
+          ]
+        },
+        {
+          "name": "columnUnique",
+          "signature": "ColumnDefinition.unique() -> ColumnDefinition",
+          "doc": "Adds a unique index on this column.",
+          "behaviors": [
+            "names it <table>_<column>_unique"
+          ]
+        },
+        {
+          "name": "columnIndex",
+          "signature": "ColumnDefinition.index() -> ColumnDefinition",
+          "doc": "Adds an index on this column.",
+          "behaviors": [
+            "names it <table>_<column>_index"
+          ]
+        },
+        {
+          "name": "constrained",
+          "signature": "ColumnDefinition.constrained(_ table: String) -> ColumnDefinition",
+          "doc": "Adds a foreign key to table(id).",
+          "behaviors": [
+            "references the id column of the table with ON DELETE NO ACTION"
+          ]
+        },
+        {
+          "name": "onDelete",
+          "signature": "ColumnDefinition.onDelete(_ action: ForeignKeyAction) -> ColumnDefinition",
+          "doc": "Sets the ON DELETE action of the foreign key.",
+          "behaviors": [
+            "changes the action of the constraint from constrained"
+          ]
+        }
+      ],
+      "invariants": [
+        "The same blueprint calls give a working table on both dialects, with the type mapping of research.md (iteration 2a)."
+      ],
+      "acknowledge": {
+        "api-size": "Laravel's schema builder: the Schema calls, the column types of the scope and the column modifiers are one surface."
+      },
+      "notes": "The column and index methods of TableBlueprint and ColumnDefinition are @discardableResult in the implementation, so a migration can ignore the return value."
     },
     {
       "id": "migrations",
@@ -3374,8 +4964,99 @@
       "dependsOn": [
         "schema",
         "database",
-        "sql",
-        "clock"
+        "sql"
+      ],
+      "types": [
+        {
+          "name": "Migration",
+          "definition": "protocol { var name: String { get }; func up(_ schema: Schema) async throws }",
+          "doc": "One forward-only schema change. The name sets the order (for example 2026_12_13_000001_create_users_table)."
+        },
+        {
+          "name": "MigrationStatus",
+          "definition": "struct { name: String, ran: Bool, batch: Int? }",
+          "doc": "The state of one registered migration."
+        },
+        {
+          "name": "MigrationError",
+          "definition": "struct: Error, Equatable, CustomStringConvertible { migration: String, message: String }",
+          "doc": "A migration that failed."
+        },
+        {
+          "name": "Migrator",
+          "definition": "opaque struct",
+          "doc": "Runs the registered migrations of an app."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeMigrator",
+          "signature": "Migrator.init(db: Database, migrations: [any Migration])",
+          "doc": "A migrator for these migrations.",
+          "behaviors": [
+            "sorts the migrations by name"
+          ]
+        },
+        {
+          "name": "problems",
+          "signature": "Migrator.problems() -> [String]",
+          "doc": "The registration problems.",
+          "behaviors": [
+            "reports each empty name and each name that is registered more than once",
+            "returns an empty list when the names are good"
+          ]
+        },
+        {
+          "name": "migrate",
+          "signature": "Migrator.migrate() async throws -> [String]",
+          "doc": "Runs the pending migrations.",
+          "behaviors": [
+            "creates the migrations table (id, migration, batch) when it is missing",
+            "runs each pending migration in name order in its own transaction, records its name with one batch number for the whole run (the highest batch + 1), and returns the names that ran",
+            "takes a lock in each transaction (pg_advisory_xact_lock on postgres; BEGIN IMMEDIATE on sqlite) and checks again that the migration did not run, so two processes never run one migration twice",
+            "when a migration throws, rolls back that migration, keeps the earlier ones and throws MigrationError(migration:message:)",
+            "returns an empty list when nothing is pending"
+          ],
+          "throws": [
+            "MigrationError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "status",
+          "signature": "Migrator.status() async throws -> [MigrationStatus]",
+          "doc": "The state of every registered migration.",
+          "behaviors": [
+            "lists the migrations in name order with ran and batch from the migrations table",
+            "shows every migration as pending when the table does not exist"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "fresh",
+          "signature": "Migrator.fresh() async throws -> [String]",
+          "doc": "Drops every table, then migrates.",
+          "behaviors": [
+            "runs Schema.dropAllTables and then migrate"
+          ],
+          "throws": [
+            "MigrationError",
+            "DatabaseError"
+          ]
+        },
+        {
+          "name": "migrationErrorDescription",
+          "signature": "var MigrationError.description: String",
+          "doc": "The error text.",
+          "behaviors": [
+            "returns \"Migration <name> failed: <message>\""
+          ]
+        }
+      ],
+      "invariants": [
+        "A migration name is recorded only when its transaction commits."
       ]
     },
     {
@@ -3389,7 +5070,41 @@
         "query",
         "database",
         "http"
-      ]
+      ],
+      "types": [],
+      "api": [
+        {
+          "name": "unique",
+          "signature": "static Rule.unique(_ table: String, _ column: String) -> Rule",
+          "doc": "The value must not exist in table.column.",
+          "behaviors": [
+            "fails with \"The :attribute has already been taken.\" when a row has the value",
+            "uses the Database in the services that validate receives"
+          ]
+        },
+        {
+          "name": "uniqueIgnoring",
+          "signature": "static Rule.unique(_ table: String, _ column: String, ignoring id: Int) -> Rule",
+          "doc": "unique, but ignores the row with this id (for update forms).",
+          "behaviors": [
+            "does not fail for the row with this id"
+          ]
+        },
+        {
+          "name": "exists",
+          "signature": "static Rule.exists(_ table: String, _ column: String) -> Rule",
+          "doc": "The value must exist in table.column.",
+          "behaviors": [
+            "fails with \"The selected :attribute is invalid.\" when no row has the value",
+            "fails for an array or object value",
+            "throws DatabaseError (kind configuration) when the services have no Database"
+          ],
+          "throws": [
+            "DatabaseError"
+          ]
+        }
+      ],
+      "notes": "Built on Rule.check from validation. A string, number or bool input value becomes the matching SQL binding."
     },
     {
       "id": "database-package",
@@ -3408,7 +5123,58 @@
         "env",
         "config"
       ],
-      "notes": "Uses only the public Registrar hooks (plus the new background-task hook), as Inertia will later. Apps opt in: Options(app:, packages: [DatabasePackage(migrations: [...])])."
+      "notes": "Uses only the public Registrar hooks, as plug-in packages do. The kernel has no database code (D-013).",
+      "types": [
+        {
+          "name": "DatabasePackage",
+          "definition": "opaque struct: Package",
+          "doc": "Adds the database to an app."
+        }
+      ],
+      "api": [
+        {
+          "name": "makePackage",
+          "signature": "DatabasePackage.init(migrations: [any Migration])",
+          "doc": "The package with the app migrations.",
+          "behaviors": [
+            "keeps the migrations for the migrator"
+          ]
+        },
+        {
+          "name": "name",
+          "signature": "var DatabasePackage.name: String",
+          "doc": "The package name.",
+          "behaviors": [
+            "returns \"database\""
+          ]
+        },
+        {
+          "name": "register",
+          "signature": "DatabasePackage.register(_ registrar: Registrar) throws",
+          "doc": "Registers the database services, task, check and commands.",
+          "behaviors": [
+            "registers the driver from DATABASE_URL: postgres:// and postgresql:// give PostgresDriver (pool size DB_POOL_SIZE, 1 to 100, default 10), sqlite: gives SQLiteDriver",
+            "reports \"DATABASE_URL is not set.\", \"DATABASE_URL must start with postgres://, postgresql:// or sqlite:.\", an invalid DB_POOL_SIZE and the driver configuration message as boot problems",
+            "registers the Database service over the driver and the app WallClock, and a background task that runs driver.run()",
+            "registers the check \"database\": it reports the migrator problems and \"Database: cannot connect: <message>\" when SELECT 1 fails, and when DB_MIGRATE is auto it runs the pending migrations and reports a MigrationError as a problem",
+            "registers the commands migrate, migrate:status and migrate:fresh {--force}"
+          ]
+        },
+        {
+          "name": "appDB",
+          "signature": "var App.db: Database",
+          "doc": "The database of the app.",
+          "behaviors": [
+            "returns the Database service",
+            "stops the process with \"Database is not registered. Add DatabasePackage to Options.packages.\" when it is missing"
+          ]
+        }
+      ],
+      "invariants": [
+        "migrate prints \"Migrated: <name>\" for each migration or \"Nothing to migrate.\", and returns 1 with the error text on a MigrationError.",
+        "migrate:status prints a table with the columns Migration, Ran? (Yes or Pending) and Batch.",
+        "migrate:fresh returns 1 with \"Refused: APP_ENV is production. Use --force.\" when APP_ENV is production and --force is not given; otherwise it prints \"Dropped all tables.\" and the migrated names."
+      ]
     }
   ],
   "libraries": [
@@ -3656,6 +5422,119 @@
         "views",
         "routing",
         "console"
+      ]
+    },
+    {
+      "id": "migrate",
+      "title": "The operator runs the migrations",
+      "steps": [
+        "example migrate runs the pending migrations in name order and records them",
+        "migrate:status lists them as ran with batch 1",
+        "a second migrate prints Nothing to migrate.",
+        "a failing migration rolls back, stops the run and returns 1"
+      ],
+      "modules": [
+        "database-package",
+        "migrations",
+        "schema",
+        "database",
+        "sqlite-driver",
+        "console",
+        "kernel"
+      ]
+    },
+    {
+      "id": "crud-models",
+      "title": "A handler creates, reads, updates, lists and deletes models",
+      "steps": [
+        "create a user with User.create; it gets an id and timestamps",
+        "find it, change it and save it; updated_at changes",
+        "list users with the query builder and pagination (Laravel JSON)",
+        "delete one; findOrFail for its id gives 404"
+      ],
+      "modules": [
+        "models",
+        "query",
+        "database",
+        "sqlite-driver",
+        "database-package",
+        "kernel"
+      ]
+    },
+    {
+      "id": "transaction",
+      "title": "Writes in a transaction commit together or not at all",
+      "steps": [
+        "a handler runs two writes in db.transaction and the second throws: neither row is stored",
+        "a nested transaction that throws rolls back only its savepoint",
+        "an afterCommit callback runs only after the outer commit"
+      ],
+      "modules": [
+        "database",
+        "query",
+        "sqlite-driver",
+        "database-package",
+        "kernel"
+      ]
+    },
+    {
+      "id": "database-validation",
+      "title": "Form validation checks the database",
+      "steps": [
+        "a form post with an email that exists fails unique and redirects back with the error",
+        "a post with an unknown team_id fails exists",
+        "a JSON client gets 422 with the same messages"
+      ],
+      "modules": [
+        "database-validation",
+        "validation",
+        "query",
+        "database",
+        "kernel"
+      ]
+    },
+    {
+      "id": "relationships",
+      "title": "Pages show related models without hidden queries",
+      "steps": [
+        "the users page lists each user with their posts, loaded in two queries",
+        "a post page shows its author (belongsTo)"
+      ],
+      "modules": [
+        "models",
+        "query",
+        "database",
+        "views",
+        "kernel"
+      ]
+    },
+    {
+      "id": "database-feature-test",
+      "title": "A feature test uses a fresh database",
+      "steps": [
+        "TestApp boots the app with SQLite in memory and the migrations run",
+        "the test posts a form",
+        "assertDatabaseHas finds the row; a second TestApp has an empty database"
+      ],
+      "modules": [
+        "test-harness",
+        "database-package",
+        "migrations",
+        "sqlite-driver",
+        "kernel"
+      ]
+    },
+    {
+      "id": "boot-bad-database",
+      "title": "Boot reports database problems together with the other problems",
+      "steps": [
+        "boot with DATABASE_URL=mysql://x and a duplicate route name: one BootError lists both",
+        "boot with a Postgres URL that does not answer: the database check reports it"
+      ],
+      "modules": [
+        "database-package",
+        "postgres-driver",
+        "kernel"
       ]
     }
   ]

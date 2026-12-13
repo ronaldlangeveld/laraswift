@@ -114,3 +114,18 @@ Decision: depend on vapor/postgres-nio 1.33.3 and vapor/sqlite-nio 1.13.3 only. 
 Modules: sql, database, postgres-driver, sqlite-driver, query, models, schema, migrations, database-validation, database-package, validation, kernel, test-harness
 Decision (user, 2026-12-13): 10 new modules. `sql` (support) holds the values, the dialects and row decoding without I/O. `database` defines the `DatabaseDriver` protocol; `postgres-driver` and `sqlite-driver` implement it, so the query builder and models never see the driver libraries. The database is an opt-in `DatabasePackage` in `Options.packages`; the kernel has no database code. Approved contract changes to finished modules (each through af reopen in the specify phase): validation gets async rules; kernel gets a Registrar hook for background services (the Postgres pool's run()); test-harness uses SQLite in memory by default and adds assertDatabaseHas and assertDatabaseMissing.
 Rejected: a database built into the kernel (the kernel would depend on both drivers); a separate database-testing module.
+
+## D-014 · 2026-12-13 · Reopen validation
+Modules: validation
+Context: Async rules: unique and exists (database-validation) query the database, so validate and Request.validate become async and Rule.check gets the app services (D-013).
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-015 · 2026-12-13 · Reopen kernel
+Modules: kernel
+Context: Registrar.background and App.shutdown: the Postgres pool must run while the app is alive, also during commands and checks (D-013).
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-016 · 2026-12-13 · Reopen test-harness
+Modules: test-harness
+Context: SQLite in memory by default, TestApp.db and the database asserts for the database feature tests (D-013).
+Decision: contract reopened for change (af reopen); details follow when it is approved again
