@@ -3729,7 +3729,8 @@
             "a nested call runs SAVEPOINT spN and RELEASE SAVEPOINT spN, and ROLLBACK TO SAVEPOINT spN when its body throws, with a new N for each savepoint in the transaction (sp1, sp2, …); the outer transaction continues",
             "inside the body, every Database over the same driver (also request.db) uses the transaction connection (task-local), so it sees the uncommitted rows and cannot wait for a second connection",
             "runs COMMIT and ROLLBACK also when the task is cancelled, so a cancelled task never leaves the connection inside a transaction",
-            "after COMMIT or ROLLBACK the scope is closed: a task that the body started and that runs later uses a new connection outside the transaction, and inTransaction is false there"
+            "closes the scope for new work before COMMIT or ROLLBACK and waits for statements that are running in it; a task that the body started and that runs later uses a new connection outside the transaction, and inTransaction is false there",
+            "throws DatabaseError (kind transaction) \"Concurrent nested transactions in one transaction are not supported.\" when a nested transaction starts while a sibling nested transaction of the same parent is open; it never waits for the sibling"
           ],
           "throws": [
             "DatabaseError"
@@ -3783,13 +3784,13 @@
       "invariants": [
         "Values are always bindings; Database never writes a value into the SQL text.",
         "Two Database values over different drivers never share a transaction.",
-        "Nested transactions in concurrent child tasks of one transaction never remove each other's savepoints."
+        "One transaction is used by one task at a time: concurrent child tasks that use the same transaction are not supported (a concurrent nested transaction throws)."
       ],
       "acknowledge": {
         "api-size": "The raw SQL surface (select, selectOne, rows, scalar, execute) plus transactions; each is one Laravel DB facade call."
       },
       "approvedAt": "2026-12-13",
-      "approvedHash": "f3c4e142ecd1"
+      "approvedHash": "5d8ea6053988"
     },
     {
       "id": "postgres-driver",
@@ -3854,7 +3855,9 @@
             "binds int as int8, double as float8, string with no type (the server infers it, so \"1\" works with a bigint column), bool, date as timestamptz rounded to the microsecond, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL",
             "reads int2/int4/int8 as .int, float4/float8 as .double, numeric as .decimal, text/varchar/char/name as .string, bool, timestamp/timestamptz/date as .date, uuid, bytea as .bytes, json/jsonb as .json, and any other type as .string",
             "throws DatabaseError with kind connection when it cannot connect, constraint for SQLSTATE class 23, and query for other server errors, with the server message and the SQL",
-            "throws SQLError.encoding for a NaN decimal binding; it never stops the process"
+            "throws SQLError.encoding for a NaN decimal binding; it never stops the process",
+            "a string ? in a place where Postgres cannot infer the type (for example \"? IS NULL\" or concat(?, 'a')) needs a cast in the SQL (?::text); the server error says \"could not determine data type of parameter\"",
+            "decodes timestamp and timestamptz to the exact microsecond (the encode and the decode give back the same Date)"
           ],
           "throws": [
             "DatabaseError"
@@ -3863,7 +3866,7 @@
       ],
       "notes": "Integration tests run only when DATABASE_TEST_URL is set (Docker Postgres); without it they are skipped, so the normal test run needs no Docker.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "4250d5885fa4"
+      "approvedHash": "b6718f0f2b26"
     },
     {
       "id": "sqlite-driver",
@@ -5124,7 +5127,8 @@
           "doc": "The value must not exist in table.column.",
           "behaviors": [
             "fails with \"The :attribute has already been taken.\" when a row has the value",
-            "uses the Database in the services that validate receives"
+            "uses the Database in the services that validate receives",
+            "binds a number input as text, so it matches a text column and (by inference or affinity) an integer column on both dialects"
           ]
         },
         {
@@ -5142,7 +5146,8 @@
           "behaviors": [
             "fails with \"The selected :attribute is invalid.\" when no row has the value",
             "fails for an array or object value",
-            "throws DatabaseError (kind configuration) when the services have no Database"
+            "throws DatabaseError (kind configuration) when the services have no Database",
+            "binds a number input as text, so it matches a text column and (by inference or affinity) an integer column on both dialects"
           ],
           "throws": [
             "DatabaseError"
@@ -5151,7 +5156,7 @@
       ],
       "notes": "Built on Rule.check from validation. A string, number or bool input value becomes the matching SQL binding.",
       "approvedAt": "2026-12-13",
-      "approvedHash": "251571972029"
+      "approvedHash": "7d59c6c4bf4d"
     },
     {
       "id": "database-package",

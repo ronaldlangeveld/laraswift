@@ -5,7 +5,7 @@
 // Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.
 // Invariant: Values are always bindings; Database never writes a value into the SQL text.
 // Invariant: Two Database values over different drivers never share a transaction.
-// Invariant: Nested transactions in concurrent child tasks of one transaction never remove each other's savepoints.
+// Invariant: One transaction is used by one task at a time: concurrent child tasks that use the same transaction are not supported (a concurrent nested transaction throws).
 
 import LaraswiftClock
 import LaraswiftHttp
