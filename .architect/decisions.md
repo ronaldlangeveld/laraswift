@@ -109,3 +109,8 @@ Decision (user, 2026-12-13): iteration 2 is split into 2a (database) and 2b (aut
 ## D-012 · 2026-12-13 · Database libraries
 Modules: (iteration 2a)
 Decision: depend on vapor/postgres-nio 1.33.3 and vapor/sqlite-nio 1.13.3 only. Reject sql-kit and sqlite-kit (last commit older than 3 months), postgres-kit (needs sql-kit and the deprecated async-kit) and GRDB (SQLite only, system libsqlite3 on Linux). We build the SQL layer ourselves: placeholders, row decoding, savepoints, locks, URL parsing, the query builder and the schema builder. Evidence: research.md, iteration 2a section.
+
+## D-013 · 2026-12-13 · Iteration 2a module map
+Modules: sql, database, postgres-driver, sqlite-driver, query, models, schema, migrations, database-validation, database-package, validation, kernel, test-harness
+Decision (user, 2026-12-13): 10 new modules. `sql` (support) holds the values, the dialects and row decoding without I/O. `database` defines the `DatabaseDriver` protocol; `postgres-driver` and `sqlite-driver` implement it, so the query builder and models never see the driver libraries. The database is an opt-in `DatabasePackage` in `Options.packages`; the kernel has no database code. Approved contract changes to finished modules (each through af reopen in the specify phase): validation gets async rules; kernel gets a Registrar hook for background services (the Postgres pool's run()); test-harness uses SQLite in memory by default and adds assertDatabaseHas and assertDatabaseMissing.
+Rejected: a database built into the kernel (the kernel would depend on both drivers); a separate database-testing module.

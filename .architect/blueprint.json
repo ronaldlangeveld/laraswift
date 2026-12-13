@@ -3277,6 +3277,138 @@
       "notes": "Module.swift re-exports every framework module (config.options.swift.reexports), so an app needs only `import Laraswift`. The test harness is a separate product, LaraswiftTestHarness.",
       "approvedAt": "2026-12-13",
       "approvedHash": "585125d3575c"
+    },
+    {
+      "id": "sql",
+      "layer": "support",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Defines SQL values, the Postgres and SQLite dialects (placeholders, quoting, type mapping) and the decoding of result rows into Decodable types.",
+      "dependsOn": [],
+      "notes": "Pure: no I/O. The type mapping follows research.md (iteration 2a): Date, UUID, Decimal, Bool and JSON map the same way on both dialects."
+    },
+    {
+      "id": "database",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Runs SQL on a database driver: select, execute, scalar, transactions with nested savepoints and afterCommit callbacks, and request.db.",
+      "dependsOn": [
+        "sql",
+        "http"
+      ],
+      "notes": "DatabaseDriver is a protocol that the two driver modules implement; apps and tests can provide others."
+    },
+    {
+      "id": "postgres-driver",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Implements DatabaseDriver for Postgres with a PostgresNIO connection pool.",
+      "dependsOn": [
+        "database",
+        "sql"
+      ],
+      "packages": [
+        "github.com/vapor/postgres-nio"
+      ],
+      "allowSideEffects": true
+    },
+    {
+      "id": "sqlite-driver",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Implements DatabaseDriver for SQLite with one serialized SQLiteNIO connection.",
+      "dependsOn": [
+        "database",
+        "sql"
+      ],
+      "packages": [
+        "github.com/vapor/sqlite-nio"
+      ],
+      "allowSideEffects": true
+    },
+    {
+      "id": "query",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Builds and runs SQL queries with an immutable Laravel-style query builder, including aggregates, writes and pagination.",
+      "dependsOn": [
+        "database",
+        "sql",
+        "http"
+      ]
+    },
+    {
+      "id": "models",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Maps Codable structs to tables with the Model protocol: find, create, save, delete, timestamps, and explicit belongsTo and hasMany loading.",
+      "dependsOn": [
+        "query",
+        "database",
+        "sql",
+        "clock",
+        "http"
+      ]
+    },
+    {
+      "id": "schema",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Builds portable CREATE, ALTER and DROP statements for tables, columns, indexes and foreign keys in both dialects.",
+      "dependsOn": [
+        "sql"
+      ]
+    },
+    {
+      "id": "migrations",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Runs forward-only migrations in name order, each in a transaction, under a lock, and records them.",
+      "dependsOn": [
+        "schema",
+        "database",
+        "sql",
+        "clock"
+      ]
+    },
+    {
+      "id": "database-validation",
+      "layer": "core",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Provides the unique and exists validation rules, which check the database.",
+      "dependsOn": [
+        "validation",
+        "query",
+        "database",
+        "http"
+      ]
+    },
+    {
+      "id": "database-package",
+      "layer": "kernel",
+      "kind": "library",
+      "status": "draft",
+      "responsibility": "Adds the database to an app as a Package: the DATABASE_URL connection, the Database service, the connection check, the migrations and the migrate commands.",
+      "dependsOn": [
+        "kernel",
+        "database",
+        "postgres-driver",
+        "sqlite-driver",
+        "migrations",
+        "console",
+        "http",
+        "env",
+        "config"
+      ],
+      "notes": "Uses only the public Registrar hooks (plus the new background-task hook), as Inertia will later. Apps opt in: Options(app:, packages: [DatabasePackage(migrations: [...])])."
     }
   ],
   "libraries": [
