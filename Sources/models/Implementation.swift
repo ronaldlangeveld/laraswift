@@ -9,61 +9,109 @@ extension Model {
 
     /// The default table name.
     public static var table: String {
-        fatalError("NOT_IMPLEMENTED: models.table")
+        tableName(forType: String(describing: Self.self))
     }
 
     /// A query on the model table.
     public static func query(_ db: Database) -> Query {
-        fatalError("NOT_IMPLEMENTED: models.modelQuery")
+        db.table(table)
     }
 
     /// Every row, in id order.
     public static func all(_ db: Database) async throws -> [Self] {
-        fatalError("NOT_IMPLEMENTED: models.all")
+        try await query(db).orderBy("id", .asc).get(Self.self)
     }
 
     /// Finds a model by id.
     public static func find(_ db: Database, _ id: Int) async throws -> Self? {
-        fatalError("NOT_IMPLEMENTED: models.find")
+        try await query(db).find(Self.self, id)
     }
 
     /// Finds a model by id or fails with 404.
     public static func findOrFail(_ db: Database, _ id: Int) async throws -> Self {
-        fatalError("NOT_IMPLEMENTED: models.findOrFail")
+        guard let model = try await find(db, id) else {
+            let name = String(describing: Self.self)
+            throw HTTPError(status: .notFound, message: "No query results for model \(name) \(id).")
+        }
+        return model
     }
 
     /// Saves a new model and returns it with its id.
     public static func create(_ db: Database, _ model: Self) async throws -> Self {
-        fatalError("NOT_IMPLEMENTED: models.create")
+        var copy = model
+        try await copy.save(db)
+        return copy
     }
 
     /// Inserts or updates the model.
     public mutating func save(_ db: Database) async throws {
-        fatalError("NOT_IMPLEMENTED: models.save")
+        stampTimestamps(now: db.clock.now(), isInsert: id == nil)
+        var columns = try encodeColumns(self)
+        columns["id"] = nil
+        let values: [String: (any SQLConvertible)?] = columns.mapValues { $0 }
+
+        guard let id else {
+            self.id = try await Self.query(db).insertGetId(values)
+            return
+        }
+        guard !values.isEmpty else { return }
+        let changed = try await Self.query(db).where("id", id).update(values)
+        if changed == 0 {
+            throw DatabaseError(kind: .query, message: "No row with id \(id) in \(Self.table).")
+        }
     }
 
     /// Deletes the model row.
     public func delete(_ db: Database) async throws {
-        fatalError("NOT_IMPLEMENTED: models.modelDelete")
+        guard let id else { return }
+        _ = try await Self.query(db).where("id", id).delete()
     }
 
     /// The children of this model.
     public func hasMany<C: Model>(_ type: C.Type, foreignKey: String, _ db: Database) async throws -> [C] {
-        fatalError("NOT_IMPLEMENTED: models.hasMany")
+        guard let id else { return [] }
+        return try await C.query(db).where(foreignKey, id).orderBy("id", .asc).get(C.self)
     }
 
     /// The parent of this model.
     public func belongsTo<P: Model>(_ type: P.Type, foreignKey: String, _ db: Database) async throws -> P? {
-        fatalError("NOT_IMPLEMENTED: models.belongsTo")
+        guard let key = try foreignKeyValue(of: self, foreignKey) else { return nil }
+        return try await P.find(db, key)
     }
 
     /// The children of many parents in one query.
     public static func loadHasMany<C: Model>(_ type: C.Type, foreignKey: String, for parents: [Self], _ db: Database) async throws -> [Int: [C]] {
-        fatalError("NOT_IMPLEMENTED: models.loadHasMany")
+        var ids: [Int] = []
+        var seen = Set<Int>()
+        for parent in parents {
+            if let id = parent.id, seen.insert(id).inserted { ids.append(id) }
+        }
+        guard !ids.isEmpty else { return [:] }
+
+        var result: [Int: [C]] = [:]
+        for id in ids { result[id] = [] }
+        let children = try await C.query(db).whereIn(foreignKey, ids).orderBy("id", .asc).get(C.self)
+        for child in children {
+            if let key = try foreignKeyValue(of: child, foreignKey), result[key] != nil {
+                result[key]?.append(child)
+            }
+        }
+        return result
     }
 
     /// The parents of many children in one query.
     public static func loadBelongsTo<P: Model>(_ type: P.Type, foreignKey: String, for children: [Self], _ db: Database) async throws -> [Int: P] {
-        fatalError("NOT_IMPLEMENTED: models.loadBelongsTo")
+        var keys: [Int] = []
+        var seen = Set<Int>()
+        for child in children {
+            if let key = try foreignKeyValue(of: child, foreignKey), seen.insert(key).inserted { keys.append(key) }
+        }
+        guard !keys.isEmpty else { return [:] }
+
+        var result: [Int: P] = [:]
+        for parent in try await P.query(db).whereIn("id", keys).get(P.self) {
+            if let id = parent.id { result[id] = parent }
+        }
+        return result
     }
 }
