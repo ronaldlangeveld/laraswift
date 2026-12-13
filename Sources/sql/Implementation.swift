@@ -2,70 +2,82 @@ import Foundation
 
 /// Encodes an Encodable struct into column values.
 public func encodeColumns<T: Encodable>(_ value: T) throws(SQLError) -> [String: SQLValue] {
-    fatalError("NOT_IMPLEMENTED: sql.encodeColumns")
+    let storage = ColumnStorage()
+    let encoder = ColumnEncoder(storage: storage)
+    do {
+        try value.encode(to: encoder)
+    } catch let error as SQLError {
+        throw error
+    } catch {
+        throw SQLError.encoding("\(error)")
+    }
+    if let error = storage.error {
+        throw error
+    }
+    return storage.values
 }
 
-extension SQLValue {
+extension SQLValue: SQLConvertible {
 
     /// A SQLValue is its own binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueSelf")
+        self
     }
 }
 
-extension Int {
+extension Int: SQLConvertible {
 
     /// Int as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueInt")
+        .int(self)
     }
 }
 
-extension String {
+extension String: SQLConvertible {
 
     /// String as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueString")
+        .string(self)
     }
 }
 
-extension Bool {
+extension Bool: SQLConvertible {
 
     /// Bool as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueBool")
+        .bool(self)
     }
 }
 
-extension Double {
+extension Double: SQLConvertible {
 
     /// Double as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueDouble")
+        .double(self)
     }
 }
 
-extension Date {
+extension Date: SQLConvertible {
 
     /// Date as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueDate")
+        .date(self)
     }
 }
 
-extension UUID {
+extension UUID: SQLConvertible {
 
     /// UUID as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueUUID")
+        .uuid(self)
     }
 }
 
-extension Decimal {
+extension Decimal: SQLConvertible {
 
     /// Decimal as a binding.
     public var sqlValue: SQLValue {
-        fatalError("NOT_IMPLEMENTED: sql.sqlValueDecimal")
+        .decimal(self)
     }
 }
 
@@ -73,46 +85,117 @@ extension SQLDialect {
 
     /// The placeholder for the binding at a 1-based index.
     public func placeholder(_ index: Int) -> String {
-        fatalError("NOT_IMPLEMENTED: sql.placeholder")
+        switch self {
+        case .postgres: return "$\(index)"
+        case .sqlite: return "?"
+        }
     }
 
     /// Quotes a table or column name.
     public func quote(_ identifier: String) -> String {
-        fatalError("NOT_IMPLEMENTED: sql.quote")
+        let words = identifier.split(separator: " ", omittingEmptySubsequences: true)
+        if words.count == 3, words[1].lowercased() == "as" {
+            return quoteDotted(String(words[0])) + " AS " + Self.quotePart(String(words[2]))
+        }
+        return quoteDotted(identifier)
+    }
+
+    private func quoteDotted(_ name: String) -> String {
+        name.split(separator: ".", omittingEmptySubsequences: false)
+            .map { Self.quotePart(String($0)) }
+            .joined(separator: ".")
+    }
+
+    private static func quotePart(_ part: String) -> String {
+        if part == "*" { return "*" }
+        return "\"" + part.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
     /// Turns SQL with ? placeholders into the dialect form.
     public func compile(_ statement: SQLStatement) throws(SQLError) -> SQLStatement {
-        fatalError("NOT_IMPLEMENTED: sql.compile")
+        var output: [UInt8] = []
+        output.reserveCapacity(statement.sql.utf8.count + 8)
+        var count = 0
+        var quote: UInt8? = nil
+        for byte in statement.sql.utf8 {
+            if let open = quote {
+                // A doubled quote closes and opens again at once, so no special case is needed.
+                if byte == open { quote = nil }
+                output.append(byte)
+            } else if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\"") {
+                quote = byte
+                output.append(byte)
+            } else if byte == UInt8(ascii: "?") {
+                count += 1
+                output.append(contentsOf: placeholder(count).utf8)
+            } else {
+                output.append(byte)
+            }
+        }
+        guard count == statement.bindings.count else {
+            throw SQLError.bindingCount(expected: count, actual: statement.bindings.count)
+        }
+        let sql = String(decoding: output, as: UTF8.self)
+        switch self {
+        case .postgres:
+            return SQLStatement(sql: sql, bindings: statement.bindings)
+        case .sqlite:
+            return SQLStatement(sql: sql, bindings: statement.bindings.map(Self.sqliteValue))
+        }
+    }
+
+    private static func sqliteValue(_ value: SQLValue) -> SQLValue {
+        switch value {
+        case .date(let date): return .string(SQLDateText.format(date))
+        case .uuid(let uuid): return .string(uuid.uuidString.lowercased())
+        case .decimal(let decimal): return .string(decimal.description)
+        case .bool(let bool): return .int(bool ? 1 : 0)
+        case .json(let text): return .string(text)
+        case .null, .int, .double, .string, .bytes: return value
+        }
     }
 
     /// The statement that starts a transaction.
     public var beginTransaction: String {
-        fatalError("NOT_IMPLEMENTED: sql.beginTransaction")
+        switch self {
+        case .postgres: return "BEGIN"
+        case .sqlite: return "BEGIN IMMEDIATE"
+        }
     }
 }
 
 /// One result row: column names and values in result order.
 public struct SQLRow: Equatable, Sendable {
-    // stored properties
+    private let names: [String]
+    private let values: [SQLValue]
 
     /// A row (drivers make rows).
     public init(columns: [String], values: [SQLValue]) {
-        fatalError("NOT_IMPLEMENTED: sql.makeRow")
+        self.names = columns
+        self.values = values
     }
 
     /// The column names in result order.
     public var columns: [String] {
-        fatalError("NOT_IMPLEMENTED: sql.rowColumns")
+        names
     }
 
     /// The value of one column.
     public func value(_ column: String) -> SQLValue? {
-        fatalError("NOT_IMPLEMENTED: sql.rowValue")
+        guard let index = names.firstIndex(of: column), index < values.count else { return nil }
+        return values[index]
     }
 
     /// Decodes the row into a Decodable type.
     public func decode<T: Decodable>(_ type: T.Type) throws(SQLError) -> T {
-        fatalError("NOT_IMPLEMENTED: sql.decodeRow")
+        do {
+            return try T(from: RowDecoder(row: self))
+        } catch let error as SQLError {
+            throw error
+        } catch let error as DecodingError {
+            throw SQLError.decoding(column: SQLCoerce.column(of: error), message: "\(error)")
+        } catch {
+            throw SQLError.decoding(column: "", message: "\(error)")
+        }
     }
 }
