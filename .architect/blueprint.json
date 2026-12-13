@@ -90,8 +90,7 @@
           ".executableTarget(name: \"example\", dependencies: [\"ExampleApp\"], path: \"Examples/app/Sources/example\")"
         ],
         "flowDependencies": [
-          "ExampleApp",
-          "LaraswiftTestHarness"
+          "ExampleApp"
         ]
       }
     }

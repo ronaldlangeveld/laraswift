@@ -157,9 +157,9 @@ struct Invariants {
 
         let names = threads.all
         #expect(names.count == 3)
-        // NIOThreadPool names its threads "TP-#<n>".
+        // NIOThreadPool.singleton names its threads "SGLTN-TP-#<n>".
         for name in names {
-            #expect(name.hasPrefix("TP-#"), "bcrypt ran on thread \(name)")
+            #expect(name.hasPrefix("SGLTN-TP-#"), "bcrypt ran on thread \(name)")
         }
     }
 }

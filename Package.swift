@@ -211,7 +211,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FlowTests",
-            dependencies: ["LaraswiftClock", "LaraswiftConfig", "LaraswiftConsole", "LaraswiftEncryption", "LaraswiftEnv", "LaraswiftErrorHandling", "LaraswiftHashing", "LaraswiftHttp", "LaraswiftKernel", "Laraswift", "LaraswiftLeafViews", "LaraswiftMiddleware", "LaraswiftRouting", "LaraswiftSession", "LaraswiftTestHarness", "LaraswiftUrls", "LaraswiftValidation", "LaraswiftViews", "LaraswiftWebMiddleware", "ExampleApp", "LaraswiftTestHarness"],
+            dependencies: ["LaraswiftClock", "LaraswiftConfig", "LaraswiftConsole", "LaraswiftEncryption", "LaraswiftEnv", "LaraswiftErrorHandling", "LaraswiftHashing", "LaraswiftHttp", "LaraswiftKernel", "Laraswift", "LaraswiftLeafViews", "LaraswiftMiddleware", "LaraswiftRouting", "LaraswiftSession", "LaraswiftTestHarness", "LaraswiftUrls", "LaraswiftValidation", "LaraswiftViews", "LaraswiftWebMiddleware", "ExampleApp"],
             path: "Tests/flows"
         ),
         .target(name: "ExampleApp", dependencies: ["Laraswift"], path: "Examples/app/Sources/ExampleApp", resources: [.copy("Resources/views")]),

@@ -83,4 +83,4 @@ Consequences: all 19 modules and 9 flows scaffold, build and pass `af verify --r
 
 ## D-008 · 2026-12-13 · Example app targets
 Modules: (package layout)
-Decision: the example app (requirements.md item 12) is not a framework module. It lives in Examples/app as a library target `ExampleApp` (the app Package and its views as SwiftPM resources) and an executable target `example`. The FlowTests target depends on ExampleApp and LaraswiftTestHarness (adapter option `flowDependencies`).
+Decision: the example app (requirements.md item 12) is not a framework module. It lives in Examples/app as a library target `ExampleApp` (the app Package and its views as SwiftPM resources) and an executable target `example`. The FlowTests target depends on ExampleApp (adapter option `flowDependencies`); it already depends on every module, LaraswiftTestHarness included.
