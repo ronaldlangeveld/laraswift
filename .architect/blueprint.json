@@ -42,7 +42,9 @@
           "LeafKit": "github.com/vapor/leaf-kit",
           "NIOPosix": "github.com/apple/swift-nio",
           "HTTPTypes": "github.com/apple/swift-http-types",
-          "NIOCore": "github.com/apple/swift-nio"
+          "NIOCore": "github.com/apple/swift-nio",
+          "PostgresNIO": "github.com/vapor/postgres-nio",
+          "SQLiteNIO": "github.com/vapor/sqlite-nio"
         },
         "testProducts": [
           "HummingbirdTesting"
@@ -1821,7 +1823,7 @@
           "signature": "standardViewHelpers() -> [String: ViewHelper]",
           "doc": "The built-in helpers.",
           "behaviors": [
-            "csrfField() returns html <input type=\"hidden\" name=\"_token\" value=\"…\"> and csrfToken() returns the token",
+            "csrfField() returns html <input type=\"hidden\" name=\"_token\" value=\"\u2026\"> and csrfToken() returns the token",
             "method(\"PUT\") returns html <input type=\"hidden\" name=\"_method\" value=\"PUT\">",
             "old(\"name\") and old(\"name\", default) return the old input value or the default",
             "error(\"email\") returns the first error message or null, and errors(\"email\") returns all messages of the field",
@@ -2541,7 +2543,7 @@
             "returns the first non-nil result of the custom renderers",
             "for ValidationError and a request that expects JSON, returns 422 with {\"message\": first message (and N more errors), \"errors\": {field: [messages]}}",
             "for ValidationError on other requests, flashes the errors to the default bag and the input without password fields, and redirects back",
-            "for HTTPError, uses its status, headers and message (the reason phrase when empty): JSON {\"message\": …} or the view errors.<status>, then errors.4xx or errors.5xx, then a built-in HTML page",
+            "for HTTPError, uses its status, headers and message (the reason phrase when empty): JSON {\"message\": \u2026} or the view errors.<status>, then errors.4xx or errors.5xx, then a built-in HTML page",
             "for other errors, returns status 500 and shows the error description only when debug is true (\"Server Error\" otherwise)"
           ]
         },
@@ -2963,7 +2965,7 @@
           "signature": "static App.main(_ options: Options, arguments: [String]) async -> Int32",
           "doc": "The entry point: the app binary is also the CLI.",
           "behaviors": [
-            "runs key:generate before boot, so it works without APP_KEY: it writes APP_KEY=base64:… into options.envFile (replaces the line or adds it)",
+            "runs key:generate before boot, so it works without APP_KEY: it writes APP_KEY=base64:\u2026 into options.envFile (replaces the line or adds it)",
             "prints each BootError issue and returns 1 when boot fails",
             "serves for no arguments or serve, and runs the command otherwise"
           ]
@@ -3352,6 +3354,24 @@
       "license": "Apache-2.0",
       "checked": "2026-12-13",
       "version": "1.8.0"
+    },
+    {
+      "name": "github.com/vapor/postgres-nio",
+      "purpose": "Postgres driver and connection pool (PostgresClient)",
+      "repository": "https://github.com/vapor/postgres-nio",
+      "stars": 433,
+      "license": "MIT",
+      "checked": "2026-12-13",
+      "version": "1.33.3"
+    },
+    {
+      "name": "github.com/vapor/sqlite-nio",
+      "purpose": "SQLite driver with bundled SQLite",
+      "repository": "https://github.com/vapor/sqlite-nio",
+      "stars": 78,
+      "license": "MIT",
+      "checked": "2026-12-13",
+      "version": "1.13.3"
     }
   ],
   "flows": [

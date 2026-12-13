@@ -105,3 +105,7 @@ Modules: kernel, test-harness, leaf-views
 ## D-011 · 2026-12-13 · Iteration 2 shape
 Modules: (iteration 2)
 Decision (user, 2026-12-13): iteration 2 is split into 2a (database) and 2b (auth). Models are Codable structs with a small Model protocol and string column names; no @Model macro now (a macro and KeyPath queries can come later). The drivers are Postgres and SQLite; MySQL stays in "Later". Password reset, email verification and the remember-me cookie stay out of iteration 2.
+
+## D-012 · 2026-12-13 · Database libraries
+Modules: (iteration 2a)
+Decision: depend on vapor/postgres-nio 1.33.3 and vapor/sqlite-nio 1.13.3 only. Reject sql-kit and sqlite-kit (last commit older than 3 months), postgres-kit (needs sql-kit and the deprecated async-kit) and GRDB (SQLite only, system libsqlite3 on Linux). We build the SQL layer ourselves: placeholders, row decoding, savepoints, locks, URL parsing, the query builder and the schema builder. Evidence: research.md, iteration 2a section.

@@ -136,3 +136,46 @@ Router facade (`{param}` paths, names, groups), middleware groups (Global, Web, 
 ## Not needed in iteration 1
 
 multipart-kit (file uploads are deferred), swift-collections (ordered error bags are a small array), JWT, database drivers, Redis.
+
+---
+
+# Iteration 2a: database (2026-12-13)
+
+Policy: the last commit on the default branch must be within 3 months (after 2026-09-13). Source read by a research agent (Sonnet) from shallow clones; no builds.
+
+| Library | Last commit | Release | License | Policy | Decision |
+|---|---|---|---|---|---|
+| vapor/postgres-nio | 2026-11-23 | 1.33.3 (2026-11-07) | MIT | ✓ | **use** |
+| vapor/sqlite-nio | 2026-12-08 | 1.13.3 (2026-12-08) | MIT | ✓ | **use** |
+| vapor/sql-kit | 2026-07-17 | 3.36.0 (2026-04-14) | MIT | ✗ | reject |
+| vapor/postgres-kit | 2026-09-24 | 2.17.0 (2026-09-24) | MIT | ✓ | reject (needs sql-kit, async-kit) |
+| vapor/sqlite-kit | 2026-06-19 | 4.5.2 (2024-05-29) | MIT | ✗ | reject |
+| groue/GRDB.swift | 2026-11-30 | 7.12.1 | MIT | ✓ | reject (SQLite only; system libsqlite3 on Linux) |
+
+## Findings
+
+- **postgres-nio:** tools 6.2 (Swift 6.2+, which we use). `PostgresClient` is a `Sendable` connection pool and a swift-service-lifecycle `Service` (`run()` once, in the service group). `withConnection` and `withTransaction` (BEGIN/COMMIT/ROLLBACK, no savepoints). Bindings are `$n` (`PostgresQuery` interpolation or `PostgresBindings`); no `?`. Rows decode cell by cell or as tuples; there is no whole-row `Decodable` decoder. Types: `Date` ↔ timestamptz (µs), `UUID` ↔ uuid, `Decimal` ↔ numeric, Codable ↔ jsonb. No URL initializer for the configuration.
+- **sqlite-nio:** tools 6.1. Bundles SQLite 3.53.0 (prefixed symbols), so Linux needs no system package. `SQLiteConnection` is `Sendable`; every call runs on `NIOThreadPool`. `?` placeholders with `[SQLiteData]` (integer, float, text, blob, null). A `.memory` database is visible to one connection only. The default busy handler retries for ever: set `PRAGMA busy_timeout`. No transaction helper.
+- **sql-kit and the kits:** still EventLoop/EventLoopFuture-shaped; the kits depend on the deprecated async-kit; sqlite-kit is on tools 5.8; raw SQL has no `?`; the schema data types are too thin for a portable builder (no boolean, uuid, json, decimal, double, date). Our own Laravel-style builder replaces it anyway.
+
+## Build vs library
+
+- **Library:** the two drivers (connections, pooling, wire protocol, SQLite engine).
+- **Build (our code):** the `?` → `$n` translation, a row decoder from PostgresRow/SQLiteRow into `Decodable` (snake_case), savepoint nesting, migration locks (Postgres `pg_advisory_lock` on one leased connection; SQLite `BEGIN IMMEDIATE`), DATABASE_URL parsing, a serialized SQLite connection (an actor, one writer), the type mapping per dialect, the query builder and the schema builder.
+
+## Type mapping proposal (design phase decides)
+
+| Swift | Postgres | SQLite |
+|---|---|---|
+| `Date` | timestamptz | TEXT, ISO 8601 UTC with fractions (sorts correctly; avoids mixed REAL/TEXT values) |
+| `UUID` | uuid | TEXT (lowercase) |
+| `Decimal` | numeric | TEXT (exact) |
+| `Bool` | boolean | INTEGER 0/1 |
+| nested `Codable` | jsonb | TEXT (JSON) |
+| `Int` | bigint | INTEGER |
+
+## Risks
+
+1. The `PostgresClient.run()` lifecycle: the pool must run in the kernel's service group; queries fail when it is not running.
+2. SQLite has one writer: serialize the connection, set `busy_timeout`, and use a file (not `.memory`) when a test needs more than one connection.
+3. The row decoder, savepoints and locks are our code: each needs integration tests on real Postgres (Docker) and real SQLite.
