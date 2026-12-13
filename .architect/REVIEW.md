@@ -1,7 +1,7 @@
 # Review report
 
 Round 1 · changes since b81f599 (merge base b81f599c), including uncommitted · 85 file(s) · 2026-12-13
-Open: 0 (0 confirmed, 0 unverified) · resolved 21 · won't fix 0 · rejected as false positives 0
+Open: 0 (0 confirmed, 0 unverified) · resolved 26 · won't fix 0 · rejected as false positives 0
 
 ## Resolved
 
@@ -29,6 +29,15 @@ Open: 0 (0 confirmed, 0 unverified) · resolved 21 · won't fix 0 · rejected as
 - **R-015 · high · correctness** `Examples/app/Sources/ExampleApp/UserController.swift:26` An email longer than 255 characters gives 500 on Postgres, not 422
   - Resolved: failing proof test by the Opus review agent (review-a or review-c), log checked
 
+- **R-022 · high · correctness** `Sources/database/Implementation.swift:74` R-005 still open: a late task can write into another caller's transaction
+  - Resolved: read Implementation.swift:74 (defer scope.close() after COMMIT); Opus stress test V1
+
+- **R-023 · high · correctness** `Sources/database/Implementation.swift:120` A nested transaction that waits for a sibling nested transaction deadlocks (new, from the R-010 fix)
+  - Resolved: Opus check: review-a concurrentSavepoints and V2 hang
+
+- **R-024 · high · correctness** `Sources/postgres-driver/PostgresMapping.swift:174` R-007 still open: the Postgres date decode loses 1 microsecond
+  - Resolved: read PostgresMapping.swift:174; Opus check V12 counts
+
 - **R-003 · medium · performance** `Sources/models/Implementation.swift:94` loadHasMany/loadBelongsTo fail above 65535 keys on Postgres
   - Resolved: Postgres wire protocol limits a statement to 65535 parameters (Int16 count); proof test with 70,000 keys throws tooManyParameters
 
@@ -55,6 +64,12 @@ Open: 0 (0 confirmed, 0 unverified) · resolved 21 · won't fix 0 · rejected as
 
 - **R-018 · medium · tests** `Sources/migrations/Implementation.swift:40` migrate does not report the migrations that committed before a failure
   - Resolved: failing proof test by the Opus review agent (review-a or review-c), log checked
+
+- **R-025 · medium · correctness** `Sources/database-validation/Implementation.swift:69` R-002 still open: unique or exists with a JSON number on a text column fails on Postgres
+  - Resolved: Opus check: pgUniqueWithJSONNumber fails on Postgres 17
+
+- **R-026 · medium · correctness** `Sources/postgres-driver/PostgresMapping.swift:108` Untyped string bindings break raw SQL where Postgres cannot infer the type (new, from the R-002 fix)
+  - Resolved: Opus check V10 on Postgres 17
 
 - **R-014 · low · maintainability** `Sources/sql/RowDecoder.swift:138` Enum decode errors lose the column or name the wrong cause
   - Resolved: failing proof test by the Opus review agent (review-a or review-c), log checked

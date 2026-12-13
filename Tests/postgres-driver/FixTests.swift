@@ -103,6 +103,66 @@ struct DateMicrosecondsFix {
         }
     }
 
+    @Test("R-024: the decode of a timestamp gives back the exact microsecond of the encode, without a database")
+    func decodeKeepsTheMicrosecond() {
+        var samples: [Int64] = [2_922_762_755_590_840, 3_096_435_867_048_453, 2_330_066_803_160_237, 3_001_718_229_307_923, 946_684_800_000_001]
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<20_000 {
+            samples.append(Int64.random(in: -2_000_000_000_000_000...4_000_000_000_000_000, using: &generator))
+        }
+        var mismatches = 0
+        for micros in samples {
+            // The Date that holds micros since 1970, as the app makes it.
+            let date = Date(timeIntervalSince1970: Double(micros) / 1_000_000)
+            let wire = TimestampMicros(date)!.microseconds
+            let back = PostgresMapping.date(postgresMicroseconds: wire)
+            if microseconds(back) != micros || back != date { mismatches += 1 }
+        }
+        #expect(mismatches == 0, "\(mismatches) of \(samples.count) dates are not exact")
+    }
+
+    @Test("R-024: a count of microseconds that overflows when it moves to 1970 (infinity) gives a far date and does not trap")
+    func decodeOverflow() {
+        #expect(PostgresMapping.date(postgresMicroseconds: Int64.max) > Date.distantFuture)
+        #expect(PostgresMapping.date(postgresMicroseconds: Int64.min) < Date.distantPast)
+        #expect(PostgresMapping.date(postgresMicroseconds: 0) == Date(timeIntervalSince1970: 946_684_800))
+        #expect(PostgresMapping.date(postgresMicroseconds: -946_684_800_000_000) == Date(timeIntervalSince1970: 0))
+    }
+
+    @Test("R-024: a date keeps its microsecond through Postgres over a wide range: 3,000 random dates from the years 1907 to 2033, and 1,000 far dates", .enabled(if: fixURL != nil))
+    func wideRangeRoundTrip() async throws {
+        var generator = SystemRandomNumberGenerator()
+        // A Date holds every microsecond only below 2^31 seconds (about 68 years from 1970): the spacing
+        // of a Double of seconds is 0.5 us there, and the conversion between the two epochs rounds again.
+        let exact = (0..<3_000).map { _ in Int64.random(in: -2_000_000_000_000_000...2_000_000_000_000_000, using: &generator) }
+        let far = (0..<1_000).map { _ in Int64.random(in: -60_000_000_000_000_000...60_000_000_000_000_000, using: &generator) }
+        let (exactMismatches, farMismatches) = try await withFixDriver { driver in
+            try await driver.withConnection { connection in
+                var exactMismatches: [String] = []
+                var farMismatches: [String] = []
+                for (list, isExact) in [(exact, true), (far, false)] {
+                    for micros in list {
+                        let date = Date(timeIntervalSince1970: Double(micros) / 1_000_000)
+                        let rows = try await connection.query("SELECT $1::timestamptz AS d", [.date(date)])
+                        guard case .date(let back)? = rows.first?.value("d") else {
+                            exactMismatches.append("\(micros): no date")
+                            continue
+                        }
+                        if isExact {
+                            if microseconds(back) != micros { exactMismatches.append("\(micros) -> \(microseconds(back))") }
+                        } else if abs(back.timeIntervalSince(date)) > 0.00002 {
+                            // Far from 1970 a Date cannot hold every microsecond: it differs by a few ulp at most.
+                            farMismatches.append("\(micros) -> \(microseconds(back))")
+                        }
+                    }
+                }
+                return (exactMismatches, farMismatches)
+            }
+        }
+        #expect(exactMismatches.isEmpty, "\(exactMismatches.count) mismatches, for example \(exactMismatches.prefix(5))")
+        #expect(farMismatches.isEmpty, "\(farMismatches.count) far dates are more than 20 us off, for example \(farMismatches.prefix(5))")
+    }
+
     @Test("a date keeps its microsecond through Postgres: 308 dates, 300 of them random", .enabled(if: fixURL != nil))
     func dateRoundTrip() async throws {
         var samples: [Int64] = [

@@ -65,8 +65,11 @@ private func rowExists(
     var query: Query
     switch value {
     case .string(let text): query = base.where(column, text)
-    case .int(let number): query = base.where(column, number)
-    case .double(let number): query = base.where(column, number)
+    // A number is bound as text. Postgres gives an untyped text binding the type of the column
+    // (text or integer), and SQLite applies the affinity of the column. A typed int8 binding fails
+    // against a text column ("operator does not exist: text = bigint").
+    case .int(let number): query = base.where(column, String(number))
+    case .double(let number): query = base.where(column, numberText(number))
     case .bool(let flag): query = base.where(column, flag)
     case .null, .array, .object: return nil
     }
@@ -74,4 +77,12 @@ private func rowExists(
         query = query.where("id", "!=", id)
     }
     return try await query.exists()
+}
+
+/// The text of a JSON number: a whole number has no fraction ("5", not "5.0"), so it also matches an integer column.
+private func numberText(_ number: Double) -> String {
+    if number.isFinite, number == number.rounded(), let whole = Int(exactly: number) {
+        return String(whole)
+    }
+    return String(number)
 }

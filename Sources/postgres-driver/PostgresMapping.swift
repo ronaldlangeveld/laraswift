@@ -71,6 +71,9 @@ struct TimestampMicros: PostgresNonThrowingEncodable {
     /// 2000-01-01 (the Postgres epoch) to 2001-01-01 (the Foundation reference date), in microseconds.
     static let referenceOffset: Int64 = 31_622_400_000_000
 
+    /// 1970-01-01 to 2000-01-01 (the Postgres epoch), in microseconds.
+    static let unixOffset: Int64 = 946_684_800_000_000
+
     let microseconds: Int64
 
     /// The microseconds of a date, rounded to the nearest one, or nil when the date is not finite or out of range.
@@ -169,9 +172,20 @@ enum PostgresMapping {
         else {
             return try cell.decode(Date.self)
         }
-        let (sinceReference, overflow) = micros.subtractingReportingOverflow(TimestampMicros.referenceOffset)
-        guard !overflow else { return try cell.decode(Date.self) }
-        return Date(timeIntervalSinceReferenceDate: Double(sinceReference) / 1_000_000)
+        return date(postgresMicroseconds: micros)
+    }
+
+    /// The date of a count of microseconds since 2000-01-01.
+    /// The date is made from the count since 1970, like SQLDateText does: a count from 2001 (the
+    /// reference date) loses one microsecond for some values, because the two roundings do not match.
+    /// A count that overflows when it moves to 1970 (the value "infinity" is Int64.max) has no
+    /// microsecond to keep: it moves to 2001 instead, where the move cannot overflow.
+    static func date(postgresMicroseconds micros: Int64) -> Date {
+        let (sinceEpoch, overflow) = micros.addingReportingOverflow(TimestampMicros.unixOffset)
+        if overflow {
+            return Date(timeIntervalSinceReferenceDate: Double(micros - TimestampMicros.referenceOffset) / 1_000_000)
+        }
+        return Date(timeIntervalSince1970: Double(sinceEpoch) / 1_000_000)
     }
 
     private static func oidValue(_ cell: PostgresCell) throws -> Int {

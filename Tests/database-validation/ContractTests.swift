@@ -118,16 +118,25 @@ struct UniqueContract {
         ])
     }
 
-    @Test("turns int, double and bool values into matching bindings")
-    func turnsIntDoubleAndBoolValuesIntoMatchingBindings() async throws {
-        for (value, expected) in [
-            (JSONValue.int(7), SQLValue.int(7)),
-            (JSONValue.double(1.5), SQLValue.double(1.5)),
-            (JSONValue.bool(true), SQLValue.bool(true)),
-        ] {
-            let (services, driver) = setup(.postgres, matches: false)
-            _ = try await messages(value, .unique("t", "c"), services: services)
-            #expect(driver.calls.first?.bindings == [expected, .int(1)])
+    @Test("binds a number input as text, so it matches a text column and (by inference or affinity) an integer column on both dialects")
+    func bindsANumberInputAsText() async throws {
+        for dialect in [SQLDialect.postgres, .sqlite] {
+            for (value, expected) in [
+                (JSONValue.int(7), SQLValue.string("7")),
+                (JSONValue.int(-12), SQLValue.string("-12")),
+                (JSONValue.double(1.5), SQLValue.string("1.5")),
+                // A whole double has no fraction, so an integer column still matches.
+                (JSONValue.double(2.0), SQLValue.string("2")),
+                // A bool stays a bool (the query makes it 1 on SQLite, which has no bool type).
+                (JSONValue.bool(true), dialect == .postgres ? SQLValue.bool(true) : SQLValue.int(1)),
+            ] {
+                let (services, driver) = setup(dialect, matches: false)
+                _ = try await messages(value, .unique("t", "c"), services: services)
+                #expect(driver.calls.first?.bindings == [expected, .int(1)])
+                let (existsServices, existsDriver) = setup(dialect, matches: true)
+                _ = try await messages(value, .exists("t", "c"), services: existsServices)
+                #expect(existsDriver.calls.first?.bindings == [expected, .int(1)])
+            }
         }
     }
 
@@ -201,7 +210,7 @@ struct ExistsContract {
         let result = try await messages(3, .exists("categories", "id"), services: services)
         #expect(result == ["The selected f is invalid."])
         #expect(driver.calls == [
-            RecordedCall(sql: "SELECT 1 FROM \"categories\" WHERE \"id\" = ? LIMIT ?", bindings: [.int(3), .int(1)]),
+            RecordedCall(sql: "SELECT 1 FROM \"categories\" WHERE \"id\" = ? LIMIT ?", bindings: [.string("3"), .int(1)]),
         ])
     }
 

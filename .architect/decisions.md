@@ -204,3 +204,7 @@ Decision: contract reopened for change (af reopen); details follow when it is ap
 Modules: database-validation
 Context: Review round 2 of iteration 2a (R-022 to R-026).
 Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-016 · 2026-12-14 · Review round 2 of iteration 2a
+Modules: database, postgres-driver, database-validation
+Decision: an Opus check of the round 1 fixes found R-022 to R-026; all are fixed. The transaction scope counts its running statements and waits for them before COMMIT or ROLLBACK. A concurrent nested transaction throws and never waits. Also, a statement at one savepoint level throws "Concurrent use of one transaction by child tasks is not supported." while a nested transaction of that level is open (an addition of the fixer, in line with the database invariant). Postgres timestamps decode from the 1970 epoch, exact to the microsecond. Validation binds JSON numbers as text. Raw Postgres SQL needs ?::text where the server cannot infer the type.

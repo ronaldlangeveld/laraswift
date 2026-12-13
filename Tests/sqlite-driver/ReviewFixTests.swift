@@ -222,35 +222,226 @@ struct SQLiteConcurrencyReviewFixes {
         }
     }
 
-    @Test("R-010: two nested transactions in child tasks: a failing one does not undo the other")
-    func concurrentSavepoints() async throws {
+    @Test("R-010: two nested transactions one after another: a failing one does not undo the other")
+    func sequentialSavepoints() async throws {
         struct Boom: Error {}
         try await withDatabase { _, db in
             _ = try await db.execute("CREATE TABLE t (n INTEGER)", [])
-            let afterCommit = Box<[String]>()
-            afterCommit.value = []
             try await db.transaction { tx in
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    group.addTask {
-                        do {
-                            try await tx.transaction { inner in
-                                _ = try await inner.execute("INSERT INTO t (n) VALUES (1)", [])
-                                await Task.yield()
-                                throw Boom()
-                            }
-                        } catch is Boom {}
-                    }
-                    group.addTask {
-                        try await tx.transaction { inner in
-                            _ = try await inner.execute("INSERT INTO t (n) VALUES (7)", [])
-                            await Task.yield()
-                            _ = try await inner.execute("INSERT INTO t (n) VALUES (8)", [])
-                        }
-                    }
-                    try await group.waitForAll()
+                try await tx.transaction { inner in
+                    _ = try await inner.execute("INSERT INTO t (n) VALUES (7)", [])
+                    _ = try await inner.execute("INSERT INTO t (n) VALUES (8)", [])
                 }
+                do {
+                    try await tx.transaction { inner in
+                        _ = try await inner.execute("INSERT INTO t (n) VALUES (1)", [])
+                        throw Boom()
+                    }
+                } catch is Boom {}
             }
             #expect(try await db.scalar("SELECT group_concat(n) FROM (SELECT n FROM t ORDER BY n)", []) == .string("7,8"))
+        }
+    }
+
+    @Test("R-023: two nested transactions in child tasks at the same time end with the error and do not hang")
+    func concurrentSavepoints() async throws {
+        struct Boom: Error {}
+        let outcome = await within(30) {
+            try await withDatabase { _, db in
+                _ = try await db.execute("CREATE TABLE t (n INTEGER)", [])
+                let (aIn, aInContinuation) = AsyncStream<Void>.makeStream()
+                let (bDone, bDoneContinuation) = AsyncStream<Void>.makeStream()
+                var outcome = ""
+                do {
+                    try await db.transaction { db in
+                        try await withThrowingTaskGroup(of: Void.self) { group in
+                            group.addTask {
+                                do {
+                                    try await db.transaction { db in
+                                        aInContinuation.yield()
+                                        for await _ in bDone { break }
+                                        throw Boom()
+                                    }
+                                } catch is Boom {}
+                            }
+                            group.addTask {
+                                for await _ in aIn { break }
+                                defer { bDoneContinuation.yield() }
+                                try await db.transaction { db in
+                                    _ = try await db.execute("INSERT INTO t (n) VALUES (7)", [])
+                                }
+                            }
+                            try await group.waitForAll()
+                        }
+                    }
+                    outcome = "committed"
+                } catch let error as DatabaseError {
+                    outcome = error.message
+                }
+                // The whole transaction was rolled back.
+                #expect(try await db.scalar("SELECT count(*) FROM t", []) == .int(0))
+                return outcome
+            }
+        }
+        guard case .success(let message)? = outcome else {
+            Issue.record("no result in 30 s, or failed: \(String(describing: outcome))")
+            return
+        }
+        #expect(message == "Concurrent nested transactions in one transaction are not supported.")
+    }
+
+    @Test("R-023: a nested transaction that waits for a sibling nested transaction ends with the error and does not hang")
+    func siblingHandshake() async throws {
+        let outcome = await within(30) {
+            try await withDatabase { _, db in
+                _ = try await db.execute("CREATE TABLE t (n INTEGER)", [])
+                do {
+                    try await db.transaction { db in
+                        let later = Task {
+                            try await Task.sleep(for: .milliseconds(20))
+                            try await db.transaction { db in _ = try await db.execute("INSERT INTO t VALUES (1)", []) }
+                        }
+                        try await db.transaction { _ in try await later.value }
+                    }
+                    return "committed"
+                } catch let error as DatabaseError {
+                    return error.message
+                }
+            }
+        }
+        guard case .success(let message)? = outcome else {
+            Issue.record("deadlock: no result in 30 s, or failed: \(String(describing: outcome))")
+            return
+        }
+        #expect(message == "Concurrent nested transactions in one transaction are not supported.")
+    }
+
+    @Test("R-023: a plain statement of a child task is not undone silently by a sibling nested transaction that rolls back")
+    func plainStatementDuringNested() async throws {
+        struct Boom: Error {}
+        let outcome = await within(30) {
+            try await withDatabase { _, db in
+                _ = try await db.execute("CREATE TABLE t (n INTEGER)", [])
+                let (aIn, aInContinuation) = AsyncStream<Void>.makeStream()
+                let (bDone, bDoneContinuation) = AsyncStream<Void>.makeStream()
+                var outcome = ""
+                do {
+                    try await db.transaction { db in
+                        try await withThrowingTaskGroup(of: Void.self) { group in
+                            group.addTask {
+                                do {
+                                    try await db.transaction { _ in
+                                        aInContinuation.yield()
+                                        for await _ in bDone { break }
+                                        throw Boom()
+                                    }
+                                } catch is Boom {}
+                            }
+                            group.addTask {
+                                for await _ in aIn { break }
+                                defer { bDoneContinuation.yield() }
+                                _ = try await db.execute("INSERT INTO t (n) VALUES (7)", [])
+                            }
+                            try await group.waitForAll()
+                        }
+                    }
+                    outcome = "committed"
+                } catch let error as DatabaseError {
+                    outcome = error.message
+                }
+                let count = try await db.scalar("SELECT count(*) FROM t", [])
+                // Either the statement throws and nothing is stored, or it is kept; it is never lost with a success.
+                #expect(outcome != "committed" || count == .int(1))
+                return outcome
+            }
+        }
+        guard case .success(let message)? = outcome else {
+            Issue.record("no result in 30 s, or failed: \(String(describing: outcome))")
+            return
+        }
+        #expect(message == "Concurrent use of one transaction by child tasks is not supported.")
+    }
+
+    @Test("R-022: an insert of a late task that reports success is never lost (stress)")
+    func lateTaskStress() async throws {
+        let outcome = await within(240) {
+            try await withDatabase { driver, db in
+                _ = try await db.execute("CREATE TABLE late (n INTEGER)", [])
+                let succeeded = Box<[Int]>()
+                succeeded.value = []
+                let lock = NSLock()
+                var all: [Task<Void, Never>] = []
+                var next = 0
+                for _ in 0..<300 {
+                    let base = next
+                    next += 16
+                    let batch = try await db.transaction { db -> [Task<Void, Never>] in
+                        (0..<16).map { offset in
+                            let n = base + offset
+                            return Task {
+                                if (try? await db.execute("INSERT INTO late (n) VALUES (?)", [n])) != nil {
+                                    lock.withLock { succeeded.value = (succeeded.value ?? []) + [n] }
+                                }
+                            }
+                        }
+                    }
+                    // Another caller uses the connection of the pool in its own transaction and rolls it back.
+                    try await driver.withConnection { connection in
+                        _ = try? await connection.execute("BEGIN", [])
+                        _ = try? await connection.execute("SELECT 1", [])
+                        _ = try? await connection.execute("ROLLBACK", [])
+                    }
+                    all += batch
+                }
+                for task in all { await task.value }
+                let stored = try await db.rows("SELECT n FROM late", []).compactMap { row -> Int? in
+                    if case .int(let value)? = row.value("n") { return value }
+                    return nil
+                }
+                return (succeeded.value ?? [], stored)
+            }
+        }
+        guard case .success(let (succeeded, stored))? = outcome else {
+            Issue.record("no result in 240 s, or failed: \(String(describing: outcome))")
+            return
+        }
+        let lost = Set(succeeded).subtracting(stored)
+        #expect(lost.isEmpty, "\(lost.count) of \(succeeded.count) inserts reported success and are lost")
+        #expect(succeeded.count == 4_800)
+    }
+}
+
+private final class OneShot<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ value: T) {
+        let taken = lock.withLock { () -> CheckedContinuation<T, Never>? in
+            defer { continuation = nil }
+            return continuation
+        }
+        taken?.resume(returning: value)
+    }
+}
+
+/// Runs the work and gives up after the deadline (nil), so a regression that hangs fails the test
+/// and does not stop the test run. The work of a hung test stays behind in its own task.
+private func within<T: Sendable>(
+    _ seconds: Double,
+    _ work: @escaping @Sendable () async throws -> T
+) async -> Result<T, any Error>? {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Result<T, any Error>?, Never>) in
+        let once = OneShot(continuation)
+        Task {
+            do { once.finish(.success(try await work())) } catch { once.finish(.failure(error)) }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            once.finish(nil)
         }
     }
 }
