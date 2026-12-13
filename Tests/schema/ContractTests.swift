@@ -1,241 +1,741 @@
-// Contract tests for schema. Turn each disabled ("todo") test into a real one before you implement.
+// Contract tests for schema. A recording fake driver stands in for a real database.
 
+import Foundation
+import LaraswiftClock
+import LaraswiftDatabase
+import LaraswiftSql
 import Testing
 @testable import LaraswiftSchema
 
+// MARK: - Recording fake driver
+
+private final class FakeConnection: DatabaseConnection {
+    let driver: FakeDriver
+
+    init(driver: FakeDriver) {
+        self.driver = driver
+    }
+
+    func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
+        driver.record(sql, bindings)
+        return try driver.onQuery(sql, bindings)
+    }
+
+    func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int {
+        driver.record(sql, bindings)
+        return try driver.onExecute(sql, bindings)
+    }
+}
+
+private final class FakeDriver: DatabaseDriver, @unchecked Sendable {
+    let dialect: SQLDialect
+    private let lock = NSLock()
+    private var recorded: [(sql: String, bindings: [SQLValue])] = []
+    var onQuery: @Sendable (String, [SQLValue]) throws -> [SQLRow] = { _, _ in [] }
+    var onExecute: @Sendable (String, [SQLValue]) throws -> Int = { _, _ in 0 }
+
+    init(dialect: SQLDialect) {
+        self.dialect = dialect
+    }
+
+    func record(_ sql: String, _ bindings: [SQLValue]) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append((sql, bindings))
+    }
+
+    var sqls: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded.map(\.sql)
+    }
+
+    var bindings: [[SQLValue]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded.map(\.bindings)
+    }
+
+    func withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T {
+        try await body(FakeConnection(driver: self))
+    }
+
+    func run() async throws {}
+}
+
+private func makeSchema(_ driver: FakeDriver) -> Schema {
+    Schema(Database(driver: driver, clock: TestClock(Date(timeIntervalSince1970: 1_797_156_000))))
+}
+
+/// Runs Schema.create("t", body) and returns the statements that the driver saw.
+private func createSQL(_ dialect: SQLDialect, _ body: (TableBlueprint) -> Void) async throws -> [String] {
+    let driver = FakeDriver(dialect: dialect)
+    try await makeSchema(driver).create("t", body)
+    return driver.sqls
+}
+
+/// Runs Schema.table("t", body) and returns the statements that the driver saw.
+private func alterSQL(_ dialect: SQLDialect, _ body: (TableBlueprint) -> Void) async throws -> [String] {
+    let driver = FakeDriver(dialect: dialect)
+    try await makeSchema(driver).table("t", body)
+    return driver.sqls
+}
+
+/// The CREATE TABLE text for one NOT NULL column named c.
+private func oneColumn(_ dialect: SQLDialect, _ make: (TableBlueprint) -> Void) async throws -> String {
+    let statements = try await createSQL(dialect, make)
+    #expect(statements.count == 1)
+    return statements[0]
+}
+
+// MARK: - Tests
+
 @Suite("schema.makeSchema")
 struct MakeSchemaContract {
-    @Test("runs its statements on db", .disabled("todo"))
-    func runsItsStatementsOnDb() async throws {}
+    @Test("runs its statements on db")
+    func runsItsStatementsOnDb() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        let schema = makeSchema(driver)
+        #expect(driver.sqls.isEmpty)
+        try await schema.drop("users")
+        #expect(driver.sqls == ["DROP TABLE \"users\""])
+    }
 }
 
 @Suite("schema.schemaDB")
 struct SchemaDBContract {
-    @Test("returns the db given to init", .disabled("todo"))
-    func returnsTheDbGivenToInit() async throws {}
+    @Test("returns the db given to init")
+    func returnsTheDbGivenToInit() async throws {
+        let driver = FakeDriver(dialect: .postgres)
+        let schema = makeSchema(driver)
+        #expect(schema.db.dialect == .postgres)
+        _ = try await schema.db.execute("update users set a = ?", [1])
+        #expect(driver.sqls == ["update users set a = $1"])
+    }
 }
 
 @Suite("schema.create")
 struct CreateContract {
-    @Test("runs CREATE TABLE with the columns, primary key, unique and foreign key constraints, then CREATE INDEX for each index", .disabled("todo"))
-    func runsCreateTableWithTheColumnsPrimaryKeyUniqueAndForeignKeyCo() async throws {}
+    @Test("runs CREATE TABLE with the columns, primary key, unique and foreign key constraints, then CREATE INDEX for each index")
+    func runsCreateTable() async throws {
+        let body: (TableBlueprint) -> Void = { table in
+            table.id()
+            table.string("email").unique()
+            table.foreignId("team_id").constrained("teams").onDelete(.cascade)
+            table.string("name").nullable()
+            table.foreign("owner_id", references: "uid", on: "owners", onDelete: .setNull)
+            table.index(["name"])
+            table.timestamps()
+        }
+        let postgres = try await createSQL(.postgres, body)
+        #expect(postgres == [
+            "CREATE TABLE \"t\" (\"id\" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, \"email\" varchar(255) NOT NULL, "
+                + "\"team_id\" bigint NOT NULL, FOREIGN KEY (\"team_id\") REFERENCES \"teams\" (\"id\") ON DELETE CASCADE, "
+                + "\"name\" varchar(255), FOREIGN KEY (\"owner_id\") REFERENCES \"owners\" (\"uid\") ON DELETE SET NULL, "
+                + "\"created_at\" timestamptz, \"updated_at\" timestamptz)",
+            "CREATE UNIQUE INDEX \"t_email_unique\" ON \"t\" (\"email\")",
+            "CREATE INDEX \"t_name_index\" ON \"t\" (\"name\")",
+        ])
+        let sqlite = try await createSQL(.sqlite, body)
+        #expect(sqlite == [
+            "CREATE TABLE \"t\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"email\" TEXT NOT NULL, "
+                + "\"team_id\" INTEGER NOT NULL, FOREIGN KEY (\"team_id\") REFERENCES \"teams\" (\"id\") ON DELETE CASCADE, "
+                + "\"name\" TEXT, FOREIGN KEY (\"owner_id\") REFERENCES \"owners\" (\"uid\") ON DELETE SET NULL, "
+                + "\"created_at\" TEXT, \"updated_at\" TEXT)",
+            "CREATE UNIQUE INDEX \"t_email_unique\" ON \"t\" (\"email\")",
+            "CREATE INDEX \"t_name_index\" ON \"t\" (\"name\")",
+        ])
+    }
 
-    @Test("names indexes <table>_<columns>_index and unique indexes <table>_<columns>_unique, as Laravel does", .disabled("todo"))
-    func namesIndexesTableColumnsIndexAndUniqueIndexesTableColumnsUni() async throws {}
+    @Test("columns keep the call order")
+    func columnsKeepTheCallOrder() async throws {
+        let sql = try await oneColumn(.sqlite) { table in
+            table.text("z")
+            table.integer("a")
+            table.id()
+        }
+        #expect(sql == "CREATE TABLE \"t\" (\"z\" TEXT NOT NULL, \"a\" INTEGER NOT NULL, \"id\" INTEGER PRIMARY KEY AUTOINCREMENT)")
+    }
+
+    @Test("names indexes <table>_<columns>_index and unique indexes <table>_<columns>_unique, as Laravel does")
+    func namesIndexes() async throws {
+        let statements = try await createSQL(.postgres) { table in
+            table.string("a")
+            table.string("b")
+            table.index(["a", "b"])
+            table.unique(["b", "a"])
+        }
+        #expect(Array(statements.dropFirst()) == [
+            "CREATE INDEX \"t_a_b_index\" ON \"t\" (\"a\", \"b\")",
+            "CREATE UNIQUE INDEX \"t_b_a_unique\" ON \"t\" (\"b\", \"a\")",
+        ])
+    }
+
+    @Test("lowercases the index name and turns - and . into _")
+    func normalizesIndexNames() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        try await makeSchema(driver).create("Main.My-Table") { table in
+            table.string("First")
+            table.index(["First"])
+        }
+        #expect(driver.sqls[1] == "CREATE INDEX \"main_my_table_first_index\" ON \"Main\".\"My-Table\" (\"First\")")
+    }
+
+    @Test("rejects the alter-only calls in a create body")
+    func rejectsAlterOnlyCalls() async throws {
+        await #expect(throws: SchemaError.self) {
+            _ = try await createSQL(.postgres) { $0.dropColumn("a") }
+        }
+    }
+
+    @Test("passes the DatabaseError of a failing statement")
+    func passesTheDatabaseError() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        driver.onExecute = { sql, _ in throw DatabaseError(kind: .query, message: "boom", sql: sql) }
+        await #expect(throws: DatabaseError.self) {
+            try await makeSchema(driver).create("t") { $0.id() }
+        }
+        #expect(driver.sqls.count == 1)
+    }
 }
 
 @Suite("schema.alter")
 struct AlterContract {
-    @Test("adds the new columns with ALTER TABLE … ADD COLUMN, one statement each", .disabled("todo"))
-    func addsTheNewColumnsWithAlterTableAddColumnOneStatementEach() async throws {}
+    @Test("adds the new columns with ALTER TABLE … ADD COLUMN, one statement each")
+    func addsTheNewColumns() async throws {
+        let body: (TableBlueprint) -> Void = { table in
+            table.string("nick").nullable()
+            table.integer("age").defaultValue(0)
+        }
+        #expect(try await alterSQL(.postgres, body) == [
+            "ALTER TABLE \"t\" ADD COLUMN \"nick\" varchar(255)",
+            "ALTER TABLE \"t\" ADD COLUMN \"age\" integer NOT NULL DEFAULT 0",
+        ])
+        #expect(try await alterSQL(.sqlite, body) == [
+            "ALTER TABLE \"t\" ADD COLUMN \"nick\" TEXT",
+            "ALTER TABLE \"t\" ADD COLUMN \"age\" INTEGER NOT NULL DEFAULT 0",
+        ])
+    }
 
-    @Test("adds and drops the indexes, and drops and renames the columns", .disabled("todo"))
-    func addsAndDropsTheIndexesAndDropsAndRenamesTheColumns() async throws {}
+    @Test("adds and drops the indexes, and drops and renames the columns")
+    func addsAndDropsIndexesAndColumns() async throws {
+        let body: (TableBlueprint) -> Void = { table in
+            table.index(["a"])
+            table.unique(["a", "b"])
+            table.dropIndex("t_old_index")
+            table.dropColumn("old")
+            table.renameColumn("x", to: "y")
+        }
+        let expected = [
+            "CREATE INDEX \"t_a_index\" ON \"t\" (\"a\")",
+            "CREATE UNIQUE INDEX \"t_a_b_unique\" ON \"t\" (\"a\", \"b\")",
+            "DROP INDEX \"t_old_index\"",
+            "ALTER TABLE \"t\" DROP COLUMN \"old\"",
+            "ALTER TABLE \"t\" RENAME COLUMN \"x\" TO \"y\"",
+        ]
+        #expect(try await alterSQL(.postgres, body) == expected)
+        #expect(try await alterSQL(.sqlite, body) == expected)
+    }
 
-    @Test("throws SchemaError.unsupported on sqlite when the body adds a foreign key to an existing table", .disabled("todo"))
-    func throwsSchemaerrorUnsupportedOnSqliteWhenTheBodyAddsAForeignK() async throws {}
+    @Test("adds a foreign key on postgres with ALTER TABLE … ADD FOREIGN KEY")
+    func addsAForeignKeyOnPostgres() async throws {
+        let statements = try await alterSQL(.postgres) { table in
+            table.foreignId("team_id").constrained("teams").onDelete(.restrict)
+        }
+        #expect(statements == [
+            "ALTER TABLE \"t\" ADD COLUMN \"team_id\" bigint NOT NULL",
+            "ALTER TABLE \"t\" ADD FOREIGN KEY (\"team_id\") REFERENCES \"teams\" (\"id\") ON DELETE RESTRICT",
+        ])
+    }
+
+    @Test("throws SchemaError.unsupported on sqlite when the body adds a foreign key to an existing table")
+    func throwsUnsupportedOnSqlite() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        await #expect(throws: SchemaError.self) {
+            try await makeSchema(driver).table("t") { table in
+                table.string("a")
+                table.foreign("a", references: "id", on: "x", onDelete: .cascade)
+            }
+        }
+        #expect(driver.sqls.isEmpty)
+        await #expect(throws: SchemaError.self) {
+            try await makeSchema(driver).table("t") { $0.foreignId("a").constrained("x") }
+        }
+        #expect(driver.sqls.isEmpty)
+    }
 }
 
 @Suite("schema.drop")
 struct DropContract {
-    @Test("throws the DatabaseError when the table does not exist", .disabled("todo"))
-    func throwsTheDatabaseerrorWhenTheTableDoesNotExist() async throws {}
+    @Test("throws the DatabaseError when the table does not exist")
+    func throwsWhenMissing() async throws {
+        let driver = FakeDriver(dialect: .postgres)
+        let failure = DatabaseError(kind: .query, message: "no such table", sql: "DROP TABLE \"nope\"")
+        driver.onExecute = { _, _ in throw failure }
+        await #expect(throws: failure) {
+            try await makeSchema(driver).drop("nope")
+        }
+        #expect(driver.sqls == ["DROP TABLE \"nope\""])
+    }
 }
 
 @Suite("schema.dropIfExists")
 struct DropIfExistsContract {
-    @Test("does nothing for a missing table", .disabled("todo"))
-    func doesNothingForAMissingTable() async throws {}
+    @Test("does nothing for a missing table")
+    func doesNothingForAMissingTable() async throws {
+        for dialect in [SQLDialect.postgres, .sqlite] {
+            let driver = FakeDriver(dialect: dialect)
+            try await makeSchema(driver).dropIfExists("nope")
+            #expect(driver.sqls == ["DROP TABLE IF EXISTS \"nope\""])
+        }
+    }
 }
 
 @Suite("schema.rename")
 struct RenameContract {
-    @Test("runs ALTER TABLE … RENAME TO", .disabled("todo"))
-    func runsAlterTableRenameTo() async throws {}
+    @Test("runs ALTER TABLE … RENAME TO")
+    func runsRename() async throws {
+        for dialect in [SQLDialect.postgres, .sqlite] {
+            let driver = FakeDriver(dialect: dialect)
+            try await makeSchema(driver).rename("old", to: "new")
+            #expect(driver.sqls == ["ALTER TABLE \"old\" RENAME TO \"new\""])
+        }
+    }
 }
 
 @Suite("schema.hasTable")
 struct HasTableContract {
-    @Test("reads information_schema on postgres and sqlite_master on sqlite", .disabled("todo"))
-    func readsInformationSchemaOnPostgresAndSqliteMasterOnSqlite() async throws {}
+    @Test("reads information_schema on postgres and sqlite_master on sqlite")
+    func readsTheCatalog() async throws {
+        let postgres = FakeDriver(dialect: .postgres)
+        postgres.onQuery = { _, _ in [SQLRow(columns: ["?column?"], values: [.int(1)])] }
+        #expect(try await makeSchema(postgres).hasTable("users") == true)
+        #expect(postgres.sqls == ["SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1"])
+        #expect(postgres.bindings == [[.string("users")]])
+
+        let sqlite = FakeDriver(dialect: .sqlite)
+        #expect(try await makeSchema(sqlite).hasTable("users") == false)
+        #expect(sqlite.sqls == ["SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"])
+        #expect(sqlite.bindings == [[.string("users")]])
+    }
 }
 
 @Suite("schema.hasColumn")
 struct HasColumnContract {
-    @Test("returns false for a missing table", .disabled("todo"))
-    func returnsFalseForAMissingTable() async throws {}
+    @Test("returns false for a missing table")
+    func returnsFalseForAMissingTable() async throws {
+        for dialect in [SQLDialect.postgres, .sqlite] {
+            let driver = FakeDriver(dialect: dialect)
+            #expect(try await makeSchema(driver).hasColumn("nope", "id") == false)
+        }
+    }
+
+    @Test("reads information_schema on postgres and pragma_table_info on sqlite")
+    func readsTheCatalog() async throws {
+        let row = SQLRow(columns: ["?column?"], values: [.int(1)])
+        let postgres = FakeDriver(dialect: .postgres)
+        postgres.onQuery = { _, _ in [row] }
+        #expect(try await makeSchema(postgres).hasColumn("users", "email") == true)
+        #expect(postgres.sqls == [
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2"
+        ])
+        #expect(postgres.bindings == [[.string("users"), .string("email")]])
+
+        let sqlite = FakeDriver(dialect: .sqlite)
+        sqlite.onQuery = { _, _ in [row] }
+        #expect(try await makeSchema(sqlite).hasColumn("users", "email") == true)
+        #expect(sqlite.sqls == ["SELECT 1 FROM pragma_table_info(?) WHERE name = ?"])
+        #expect(sqlite.bindings == [[.string("users"), .string("email")]])
+    }
 }
 
 @Suite("schema.dropAllTables")
 struct DropAllTablesContract {
-    @Test("drops every table of the current schema with CASCADE on postgres", .disabled("todo"))
-    func dropsEveryTableOfTheCurrentSchemaWithCascadeOnPostgres() async throws {}
+    @Test("drops every table of the current schema with CASCADE on postgres")
+    func dropsEveryTableOnPostgres() async throws {
+        let driver = FakeDriver(dialect: .postgres)
+        driver.onQuery = { _, _ in
+            [SQLRow(columns: ["table_name"], values: [.string("users")]), SQLRow(columns: ["table_name"], values: [.string("posts")])]
+        }
+        try await makeSchema(driver).dropAllTables()
+        #expect(driver.sqls == [
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+            "DROP TABLE \"users\", \"posts\" CASCADE",
+        ])
+    }
 
-    @Test("on sqlite turns foreign keys off, drops every table except sqlite_ internal tables, then turns them on again", .disabled("todo"))
-    func onSqliteTurnsForeignKeysOffDropsEveryTableExceptSqliteIntern() async throws {}
+    @Test("does nothing on postgres when there are no tables")
+    func doesNothingWhenEmpty() async throws {
+        let driver = FakeDriver(dialect: .postgres)
+        try await makeSchema(driver).dropAllTables()
+        #expect(driver.sqls.count == 1)
+    }
+
+    @Test("on sqlite turns foreign keys off, drops every table except sqlite_ internal tables, then turns them on again")
+    func dropsEveryTableOnSqlite() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        driver.onQuery = { _, _ in
+            [SQLRow(columns: ["name"], values: [.string("users")]), SQLRow(columns: ["name"], values: [.string("posts")])]
+        }
+        try await makeSchema(driver).dropAllTables()
+        #expect(driver.sqls == [
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
+            "PRAGMA foreign_keys = OFF",
+            "DROP TABLE \"users\"",
+            "DROP TABLE \"posts\"",
+            "PRAGMA foreign_keys = ON",
+        ])
+    }
+
+    @Test("on sqlite turns foreign keys on again when a drop fails")
+    func turnsForeignKeysOnAfterFailure() async throws {
+        let driver = FakeDriver(dialect: .sqlite)
+        driver.onQuery = { _, _ in [SQLRow(columns: ["name"], values: [.string("users")])] }
+        driver.onExecute = { sql, _ in
+            if sql.hasPrefix("DROP") { throw DatabaseError(kind: .query, message: "locked", sql: sql) }
+            return 0
+        }
+        await #expect(throws: DatabaseError.self) {
+            try await makeSchema(driver).dropAllTables()
+        }
+        #expect(driver.sqls.last == "PRAGMA foreign_keys = ON")
+    }
 }
 
 @Suite("schema.id")
-struct IdContract {
-    @Test("writes bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY on postgres and INTEGER PRIMARY KEY AUTOINCREMENT on sqlite", .disabled("todo"))
-    func writesBigintGeneratedByDefaultAsIdentityPrimaryKeyOnPostgres() async throws {}
+struct IDContract {
+    @Test("writes bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY on postgres and INTEGER PRIMARY KEY AUTOINCREMENT on sqlite")
+    func writesThePrimaryKey() async throws {
+        #expect(try await oneColumn(.postgres) { $0.id() } == "CREATE TABLE \"t\" (\"id\" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY)")
+        #expect(try await oneColumn(.sqlite) { $0.id() } == "CREATE TABLE \"t\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)")
+    }
+}
+
+/// Checks the type text of one column kind on both dialects, with and without nullable().
+private func expectType(
+    _ make: @escaping (TableBlueprint) -> ColumnDefinition, postgres: String, sqlite: String
+) async throws {
+    #expect(try await oneColumn(.postgres) { _ = make($0) } == "CREATE TABLE \"t\" (\"c\" \(postgres) NOT NULL)")
+    #expect(try await oneColumn(.sqlite) { _ = make($0) } == "CREATE TABLE \"t\" (\"c\" \(sqlite) NOT NULL)")
+    #expect(try await oneColumn(.postgres) { make($0).nullable() } == "CREATE TABLE \"t\" (\"c\" \(postgres))")
+    #expect(try await oneColumn(.sqlite) { make($0).nullable() } == "CREATE TABLE \"t\" (\"c\" \(sqlite))")
 }
 
 @Suite("schema.string")
 struct StringContract {
-    @Test("writes varchar(255) on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesVarchar255OnPostgresAndTextOnSqlite() async throws {}
+    @Test("writes varchar(255) on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.string("c") }, postgres: "varchar(255)", sqlite: "TEXT")
+    }
 
-    @Test("columns are NOT NULL unless nullable() is called", .disabled("todo"))
-    func columnsAreNotNullUnlessNullableIsCalled() async throws {}
+    @Test("columns are NOT NULL unless nullable() is called")
+    func notNullByDefault() async throws {
+        #expect(try await oneColumn(.postgres) { $0.string("c") }.contains("NOT NULL"))
+        #expect(try await oneColumn(.postgres) { $0.string("c").nullable() }.contains("NOT NULL") == false)
+    }
 }
 
 @Suite("schema.text")
 struct TextContract {
-    @Test("writes TEXT on both dialects", .disabled("todo"))
-    func writesTextOnBothDialects() async throws {}
+    @Test("writes TEXT on both dialects")
+    func writesTheType() async throws {
+        try await expectType({ $0.text("c") }, postgres: "TEXT", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.integer")
 struct IntegerContract {
-    @Test("writes integer on postgres and INTEGER on sqlite", .disabled("todo"))
-    func writesIntegerOnPostgresAndIntegerOnSqlite() async throws {}
+    @Test("writes integer on postgres and INTEGER on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.integer("c") }, postgres: "integer", sqlite: "INTEGER")
+    }
 }
 
 @Suite("schema.bigInteger")
 struct BigIntegerContract {
-    @Test("writes bigint on postgres and INTEGER on sqlite", .disabled("todo"))
-    func writesBigintOnPostgresAndIntegerOnSqlite() async throws {}
+    @Test("writes bigint on postgres and INTEGER on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.bigInteger("c") }, postgres: "bigint", sqlite: "INTEGER")
+    }
 }
 
 @Suite("schema.boolean")
 struct BooleanContract {
-    @Test("writes boolean on postgres and INTEGER on sqlite", .disabled("todo"))
-    func writesBooleanOnPostgresAndIntegerOnSqlite() async throws {}
+    @Test("writes boolean on postgres and INTEGER on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.boolean("c") }, postgres: "boolean", sqlite: "INTEGER")
+    }
 }
 
 @Suite("schema.decimal")
 struct DecimalContract {
-    @Test("writes numeric(precision, scale) on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesNumericPrecisionScaleOnPostgresAndTextOnSqlite() async throws {}
+    @Test("writes numeric(precision, scale) on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.decimal("c", precision: 10, scale: 2) }, postgres: "numeric(10, 2)", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.double")
 struct DoubleContract {
-    @Test("writes double precision on postgres and REAL on sqlite", .disabled("todo"))
-    func writesDoublePrecisionOnPostgresAndRealOnSqlite() async throws {}
+    @Test("writes double precision on postgres and REAL on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.double("c") }, postgres: "double precision", sqlite: "REAL")
+    }
 }
 
 @Suite("schema.date")
 struct DateContract {
-    @Test("writes date on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesDateOnPostgresAndTextOnSqlite() async throws {}
+    @Test("writes date on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.date("c") }, postgres: "date", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.timestamp")
 struct TimestampContract {
-    @Test("writes timestamptz on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesTimestamptzOnPostgresAndTextOnSqlite() async throws {}
+    @Test("writes timestamptz on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.timestamp("c") }, postgres: "timestamptz", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.timestamps")
 struct TimestampsContract {
-    @Test("adds two nullable timestamp columns", .disabled("todo"))
-    func addsTwoNullableTimestampColumns() async throws {}
+    @Test("adds two nullable timestamp columns")
+    func addsTwoColumns() async throws {
+        #expect(try await oneColumn(.postgres) { $0.timestamps() }
+            == "CREATE TABLE \"t\" (\"created_at\" timestamptz, \"updated_at\" timestamptz)")
+        #expect(try await oneColumn(.sqlite) { $0.timestamps() }
+            == "CREATE TABLE \"t\" (\"created_at\" TEXT, \"updated_at\" TEXT)")
+    }
 }
 
 @Suite("schema.json")
-struct JsonContract {
-    @Test("writes jsonb on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesJsonbOnPostgresAndTextOnSqlite() async throws {}
+struct JSONContract {
+    @Test("writes jsonb on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.json("c") }, postgres: "jsonb", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.uuid")
-struct UuidContract {
-    @Test("writes uuid on postgres and TEXT on sqlite", .disabled("todo"))
-    func writesUuidOnPostgresAndTextOnSqlite() async throws {}
+struct UUIDContract {
+    @Test("writes uuid on postgres and TEXT on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.uuid("c") }, postgres: "uuid", sqlite: "TEXT")
+    }
 }
 
 @Suite("schema.foreignId")
 struct ForeignIdContract {
-    @Test("writes bigint on postgres and INTEGER on sqlite", .disabled("todo"))
-    func writesBigintOnPostgresAndIntegerOnSqlite() async throws {}
+    @Test("writes bigint on postgres and INTEGER on sqlite")
+    func writesTheType() async throws {
+        try await expectType({ $0.foreignId("c") }, postgres: "bigint", sqlite: "INTEGER")
+    }
 }
 
 @Suite("schema.index")
 struct IndexContract {
-    @Test("names it <table>_<columns>_index", .disabled("todo"))
-    func namesItTableColumnsIndex() async throws {}
+    @Test("names it <table>_<columns>_index")
+    func namesIt() async throws {
+        let statements = try await createSQL(.sqlite) { table in
+            table.string("a")
+            table.string("b")
+            table.index(["a", "b"])
+        }
+        #expect(statements[1] == "CREATE INDEX \"t_a_b_index\" ON \"t\" (\"a\", \"b\")")
+    }
 }
 
 @Suite("schema.unique")
 struct UniqueContract {
-    @Test("names it <table>_<columns>_unique", .disabled("todo"))
-    func namesItTableColumnsUnique() async throws {}
+    @Test("names it <table>_<columns>_unique")
+    func namesIt() async throws {
+        let statements = try await createSQL(.postgres) { table in
+            table.string("a")
+            table.unique(["a"])
+        }
+        #expect(statements[1] == "CREATE UNIQUE INDEX \"t_a_unique\" ON \"t\" (\"a\")")
+    }
 }
 
 @Suite("schema.foreign")
 struct ForeignContract {
-    @Test("writes FOREIGN KEY (column) REFERENCES table (references) ON DELETE action", .disabled("todo"))
-    func writesForeignKeyColumnReferencesTableReferencesOnDeleteActio() async throws {}
+    @Test("writes FOREIGN KEY (column) REFERENCES table (references) ON DELETE action")
+    func writesTheConstraint() async throws {
+        let actions: [(ForeignKeyAction, String)] = [
+            (.cascade, "CASCADE"), (.restrict, "RESTRICT"), (.setNull, "SET NULL"), (.noAction, "NO ACTION"),
+        ]
+        for (action, text) in actions {
+            let sql = try await oneColumn(.postgres) { $0.foreign("u", references: "uid", on: "users", onDelete: action) }
+            #expect(sql == "CREATE TABLE \"t\" (FOREIGN KEY (\"u\") REFERENCES \"users\" (\"uid\") ON DELETE \(text))")
+        }
+    }
 }
 
 @Suite("schema.dropColumn")
 struct DropColumnContract {
-    @Test("runs ALTER TABLE … DROP COLUMN", .disabled("todo"))
-    func runsAlterTableDropColumn() async throws {}
+    @Test("runs ALTER TABLE … DROP COLUMN")
+    func runsDropColumn() async throws {
+        #expect(try await alterSQL(.postgres) { $0.dropColumn("a") } == ["ALTER TABLE \"t\" DROP COLUMN \"a\""])
+        #expect(try await alterSQL(.sqlite) { $0.dropColumn("a") } == ["ALTER TABLE \"t\" DROP COLUMN \"a\""])
+    }
 }
 
 @Suite("schema.renameColumn")
 struct RenameColumnContract {
-    @Test("runs ALTER TABLE … RENAME COLUMN … TO …", .disabled("todo"))
-    func runsAlterTableRenameColumnTo() async throws {}
+    @Test("runs ALTER TABLE … RENAME COLUMN … TO …")
+    func runsRenameColumn() async throws {
+        #expect(try await alterSQL(.postgres) { $0.renameColumn("a", to: "b") } == ["ALTER TABLE \"t\" RENAME COLUMN \"a\" TO \"b\""])
+        #expect(try await alterSQL(.sqlite) { $0.renameColumn("a", to: "b") } == ["ALTER TABLE \"t\" RENAME COLUMN \"a\" TO \"b\""])
+    }
 }
 
 @Suite("schema.dropIndex")
 struct DropIndexContract {
-    @Test("runs DROP INDEX", .disabled("todo"))
-    func runsDropIndex() async throws {}
+    @Test("runs DROP INDEX")
+    func runsDropIndex() async throws {
+        #expect(try await alterSQL(.postgres) { $0.dropIndex("t_a_index") } == ["DROP INDEX \"t_a_index\""])
+        #expect(try await alterSQL(.sqlite) { $0.dropIndex("t_a_index") } == ["DROP INDEX \"t_a_index\""])
+    }
 }
 
 @Suite("schema.nullable")
 struct NullableContract {
-    @Test("removes NOT NULL", .disabled("todo"))
-    func removesNotNull() async throws {}
+    @Test("removes NOT NULL")
+    func removesNotNull() async throws {
+        #expect(try await oneColumn(.sqlite) { $0.integer("c").nullable() } == "CREATE TABLE \"t\" (\"c\" INTEGER)")
+    }
+
+    @Test("keeps the default after nullable()")
+    func keepsTheDefault() async throws {
+        #expect(try await oneColumn(.sqlite) { $0.integer("c").nullable().defaultValue(3) } == "CREATE TABLE \"t\" (\"c\" INTEGER DEFAULT 3)")
+    }
 }
 
 @Suite("schema.defaultValue")
 struct DefaultValueContract {
-    @Test("writes DEFAULT with the value as a SQL literal in the dialect storage form (strings quoted, quotes doubled)", .disabled("todo"))
-    func writesDefaultWithTheValueAsASqlLiteralInTheDialectStorageFor() async throws {}
+    private static let date = Date(timeIntervalSince1970: 1_797_156_000)
+    private static let uuid = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+
+    private func defaultSQL(_ dialect: SQLDialect, _ value: any SQLConvertible) async throws -> String {
+        try await oneColumn(dialect) { $0.string("c").defaultValue(value) }
+    }
+
+    @Test("writes DEFAULT with the value as a SQL literal in the dialect storage form (strings quoted, quotes doubled)")
+    func writesStringsInt() async throws {
+        #expect(try await defaultSQL(.postgres, "it's") == "CREATE TABLE \"t\" (\"c\" varchar(255) NOT NULL DEFAULT 'it''s')")
+        #expect(try await defaultSQL(.sqlite, "it's") == "CREATE TABLE \"t\" (\"c\" TEXT NOT NULL DEFAULT 'it''s')")
+        #expect(try await defaultSQL(.sqlite, "") == "CREATE TABLE \"t\" (\"c\" TEXT NOT NULL DEFAULT '')")
+        #expect(try await defaultSQL(.postgres, 42) == "CREATE TABLE \"t\" (\"c\" varchar(255) NOT NULL DEFAULT 42)")
+        #expect(try await defaultSQL(.postgres, -1.5) == "CREATE TABLE \"t\" (\"c\" varchar(255) NOT NULL DEFAULT -1.5)")
+        #expect(try await defaultSQL(.sqlite, SQLValue.null) == "CREATE TABLE \"t\" (\"c\" TEXT NOT NULL DEFAULT NULL)")
+    }
+
+    @Test("writes booleans as 1 or 0 on sqlite and TRUE or FALSE on postgres")
+    func writesBooleans() async throws {
+        #expect(try await defaultSQL(.sqlite, true).hasSuffix("DEFAULT 1)"))
+        #expect(try await defaultSQL(.sqlite, false).hasSuffix("DEFAULT 0)"))
+        #expect(try await defaultSQL(.postgres, true).hasSuffix("DEFAULT TRUE)"))
+        #expect(try await defaultSQL(.postgres, false).hasSuffix("DEFAULT FALSE)"))
+    }
+
+    @Test("writes dates, UUIDs and decimals in the storage form of SQLDialect.compile")
+    func writesStorageForms() async throws {
+        #expect(try await defaultSQL(.sqlite, Self.date).hasSuffix("DEFAULT '2026-12-13T10:00:00.000000Z')"))
+        #expect(try await defaultSQL(.postgres, Self.date).hasSuffix("DEFAULT '2026-12-13T10:00:00.000000Z')"))
+        #expect(try await defaultSQL(.sqlite, Self.uuid).hasSuffix("DEFAULT 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')"))
+        #expect(try await defaultSQL(.postgres, Self.uuid).hasSuffix("DEFAULT 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')"))
+        #expect(try await defaultSQL(.sqlite, Decimal(string: "12.50")!).hasSuffix("DEFAULT '12.5')"))
+        #expect(try await defaultSQL(.postgres, Decimal(string: "12.50")!).hasSuffix("DEFAULT 12.5)"))
+    }
+
+    @Test("the DDL does not use ? placeholders for the default")
+    func noBindings() async throws {
+        let driver = FakeDriver(dialect: .postgres)
+        try await makeSchema(driver).create("t") { $0.string("c").defaultValue("a?b") }
+        #expect(driver.bindings == [[]])
+        #expect(driver.sqls == ["CREATE TABLE \"t\" (\"c\" varchar(255) NOT NULL DEFAULT 'a?b')"])
+    }
 }
 
 @Suite("schema.columnUnique")
 struct ColumnUniqueContract {
-    @Test("names it <table>_<column>_unique", .disabled("todo"))
-    func namesItTableColumnUnique() async throws {}
+    @Test("names it <table>_<column>_unique")
+    func namesIt() async throws {
+        let statements = try await createSQL(.sqlite) { $0.string("email").unique() }
+        #expect(statements == [
+            "CREATE TABLE \"t\" (\"email\" TEXT NOT NULL)",
+            "CREATE UNIQUE INDEX \"t_email_unique\" ON \"t\" (\"email\")",
+        ])
+    }
 }
 
 @Suite("schema.columnIndex")
 struct ColumnIndexContract {
-    @Test("names it <table>_<column>_index", .disabled("todo"))
-    func namesItTableColumnIndex() async throws {}
+    @Test("names it <table>_<column>_index")
+    func namesIt() async throws {
+        let statements = try await createSQL(.postgres) { $0.string("email").index() }
+        #expect(statements == [
+            "CREATE TABLE \"t\" (\"email\" varchar(255) NOT NULL)",
+            "CREATE INDEX \"t_email_index\" ON \"t\" (\"email\")",
+        ])
+    }
 }
 
 @Suite("schema.constrained")
 struct ConstrainedContract {
-    @Test("references the id column of the table with ON DELETE NO ACTION", .disabled("todo"))
-    func referencesTheIdColumnOfTheTableWithOnDeleteNoAction() async throws {}
+    @Test("references the id column of the table with ON DELETE NO ACTION")
+    func referencesTheIdColumn() async throws {
+        let sql = try await oneColumn(.postgres) { $0.foreignId("user_id").constrained("users") }
+        #expect(sql == "CREATE TABLE \"t\" (\"user_id\" bigint NOT NULL, FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\") ON DELETE NO ACTION)")
+    }
 }
 
 @Suite("schema.onDelete")
 struct OnDeleteContract {
-    @Test("changes the action of the constraint from constrained", .disabled("todo"))
-    func changesTheActionOfTheConstraintFromConstrained() async throws {}
+    @Test("changes the action of the constraint from constrained")
+    func changesTheAction() async throws {
+        let sql = try await oneColumn(.sqlite) { $0.foreignId("user_id").constrained("users").onDelete(.setNull) }
+        #expect(sql.hasSuffix("ON DELETE SET NULL)"))
+    }
+
+    @Test("works when called before constrained")
+    func worksBeforeConstrained() async throws {
+        let sql = try await oneColumn(.sqlite) { $0.foreignId("user_id").onDelete(.cascade).constrained("users") }
+        #expect(sql.hasSuffix("ON DELETE CASCADE)"))
+    }
 }
 
 @Suite("schema invariants")
 struct Invariants {
-    @Test("The same blueprint calls give a working table on both dialects, with the type mapping of research.md (iteration 2a).", .disabled("todo"))
-    func theSameBlueprintCallsGiveAWorkingTableOnBothDialectsWithTheT() async throws {}
+    @Test("The same blueprint calls give a working table on both dialects, with the type mapping of research.md (iteration 2a).")
+    func theSameBlueprintCallsGiveATableOnBothDialects() async throws {
+        let body: (TableBlueprint) -> Void = { table in
+            table.id()
+            table.string("a")
+            table.text("b")
+            table.integer("c")
+            table.bigInteger("d")
+            table.boolean("e").defaultValue(true)
+            table.decimal("f", precision: 8, scale: 3)
+            table.double("g")
+            table.date("h")
+            table.timestamp("i")
+            table.json("j")
+            table.uuid("k")
+            table.timestamps()
+        }
+        let postgres = try await createSQL(.postgres, body)
+        let sqlite = try await createSQL(.sqlite, body)
+        #expect(postgres.count == 1 && sqlite.count == 1)
+        #expect(postgres[0] == "CREATE TABLE \"t\" (\"id\" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, \"a\" varchar(255) NOT NULL, "
+            + "\"b\" TEXT NOT NULL, \"c\" integer NOT NULL, \"d\" bigint NOT NULL, \"e\" boolean NOT NULL DEFAULT TRUE, "
+            + "\"f\" numeric(8, 3) NOT NULL, \"g\" double precision NOT NULL, \"h\" date NOT NULL, \"i\" timestamptz NOT NULL, "
+            + "\"j\" jsonb NOT NULL, \"k\" uuid NOT NULL, \"created_at\" timestamptz, \"updated_at\" timestamptz)")
+        #expect(sqlite[0] == "CREATE TABLE \"t\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"a\" TEXT NOT NULL, "
+            + "\"b\" TEXT NOT NULL, \"c\" INTEGER NOT NULL, \"d\" INTEGER NOT NULL, \"e\" INTEGER NOT NULL DEFAULT 1, "
+            + "\"f\" TEXT NOT NULL, \"g\" REAL NOT NULL, \"h\" TEXT NOT NULL, \"i\" TEXT NOT NULL, "
+            + "\"j\" TEXT NOT NULL, \"k\" TEXT NOT NULL, \"created_at\" TEXT, \"updated_at\" TEXT)")
+    }
 }
