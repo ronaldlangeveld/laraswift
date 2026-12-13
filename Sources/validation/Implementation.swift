@@ -2,12 +2,16 @@ import Foundation
 import LaraswiftHttp
 
 /// Checks input against rules.
-public func validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [String]] {
+public func validate(
+    _ input: JSONValue,
+    rules: [String: [Rule]],
+    services: Services
+) async throws -> [String: [String]] {
     var errors: [String: [String]] = [:]
     for pattern in rules.keys.sorted() {
         let fieldRules = rules[pattern] ?? []
         for path in expandPath(pattern, in: input) {
-            let messages = check(path: path, rules: fieldRules, input: input)
+            let messages = try await checkField(path: path, rules: fieldRules, input: input, services: services)
             if !messages.isEmpty {
                 errors[path, default: []].append(contentsOf: messages)
             }
@@ -19,8 +23,8 @@ public func validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [S
 extension Request {
 
     /// Validates the request input, then decodes it.
-    public func validate<T: Validatable>(_ type: T.Type) throws -> T {
-        let errors = LaraswiftValidation.validate(input, rules: T.rules)
+    public func validate<T: Validatable>(_ type: T.Type) async throws -> T {
+        let errors = try await LaraswiftValidation.validate(input, rules: T.rules, services: services)
         if !errors.isEmpty {
             throw ValidationError(errors: errors)
         }
@@ -42,7 +46,7 @@ public struct Rule: Sendable {
     }
 
     let kind: Kind
-    let check: @Sendable (RuleContext) -> Bool
+    let run: @Sendable (RuleContext) async throws -> Bool
     let template: @Sendable (RuleContext) -> String
     let replacements: [String: String]
 
@@ -50,21 +54,21 @@ public struct Rule: Sendable {
         kind: Kind = .plain,
         message: String,
         replacements: [String: String] = [:],
-        check: @escaping @Sendable (RuleContext) -> Bool
+        run: @escaping @Sendable (RuleContext) async throws -> Bool
     ) {
-        self.init(kind: kind, template: { _ in message }, replacements: replacements, check: check)
+        self.init(kind: kind, template: { _ in message }, replacements: replacements, run: run)
     }
 
     init(
         kind: Kind = .plain,
         template: @escaping @Sendable (RuleContext) -> String,
         replacements: [String: String] = [:],
-        check: @escaping @Sendable (RuleContext) -> Bool
+        run: @escaping @Sendable (RuleContext) async throws -> Bool
     ) {
         self.kind = kind
         self.template = template
         self.replacements = replacements
-        self.check = check
+        self.run = run
     }
 
     /// The field must be present and not empty.
@@ -270,9 +274,19 @@ public struct Rule: Sendable {
         }
     }
 
+    /// A rule with an async check that can use the app services (for example the database).
+    public static func check(
+        _ message: String,
+        _ check: @escaping @Sendable (JSONValue, Services) async throws -> Bool
+    ) -> Rule {
+        Rule(message: message) { context in
+            try await check(context.value ?? .null, context.services)
+        }
+    }
+
     /// A copy of the rule with another message.
     public func message(_ text: String) -> Rule {
-        Rule(kind: kind, message: text, replacements: replacements, check: check)
+        Rule(kind: kind, message: text, replacements: replacements, run: run)
     }
 
     /// The final message for a field.

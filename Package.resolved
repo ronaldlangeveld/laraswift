@@ -1,5 +1,5 @@
 {
-  "originHash" : "43c6691c1fca5ab9e0cbe6d9b27628845845c1d01b75f8864d00c1573a3e6955",
+  "originHash" : "1ee6c64527bde7931e466d0e9a4cac23ba213b4e1a152ec4a63cbfec8bd5e641",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -35,6 +35,24 @@
       "state" : {
         "revision" : "64cc0a5c8dcf4fbd03be73b944f6850c0b82e439",
         "version" : "1.14.3"
+      }
+    },
+    {
+      "identity" : "postgres-nio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/vapor/postgres-nio.git",
+      "state" : {
+        "revision" : "c7320acff7ba4034d8eb7acac2daf200855996d3",
+        "version" : "1.33.3"
+      }
+    },
+    {
+      "identity" : "sqlite-nio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/vapor/sqlite-nio.git",
+      "state" : {
+        "revision" : "7dc7e1391e5b9c1dae73e066984fb16172c53485",
+        "version" : "1.13.3"
       }
     },
     {

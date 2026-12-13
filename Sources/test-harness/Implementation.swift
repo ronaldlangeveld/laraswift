@@ -1,9 +1,11 @@
 import Foundation
 import LaraswiftEncryption
 import LaraswiftClock
+import LaraswiftDatabase
 import LaraswiftHttp
 import LaraswiftKernel
 import LaraswiftSession
+import LaraswiftSql
 import LaraswiftViews
 
 /// An app for one test, with an in-process client that keeps cookies.
@@ -471,4 +473,34 @@ private func describe(_ value: JSONValue) -> String {
     encoder.outputFormatting = [.sortedKeys]
     guard let data = try? encoder.encode(value) else { return "\(value)" }
     return String(decoding: data, as: UTF8.self)
+}
+
+// MARK: Database (stubs: another agent implements them)
+
+extension TestApp {
+
+    /// The database of the test app.
+    public var db: Database {
+        fatalError("NOT_IMPLEMENTED: test-harness.testDB")
+    }
+
+    /// Asserts that a row has these values.
+    public func assertDatabaseHas(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure) {
+        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseHas")
+    }
+
+    /// Asserts that no row has these values.
+    public func assertDatabaseMissing(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure) {
+        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseMissing")
+    }
+
+    /// Asserts the row count of a table.
+    public func assertDatabaseCount(_ table: String, _ count: Int) async throws(TestFailure) {
+        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseCount")
+    }
+
+    /// Stops the app background tasks.
+    public func shutdown() async {
+        fatalError("NOT_IMPLEMENTED: test-harness.testShutdown")
+    }
 }

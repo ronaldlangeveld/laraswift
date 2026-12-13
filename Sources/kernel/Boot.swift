@@ -122,7 +122,10 @@ enum Boot {
             services: services
         )
 
-        // 8. Commands and checks.
+        // 8. Background tasks, then commands and checks. The tasks start before the checks,
+        //    because a check can need them (the database check needs a running pool).
+        app.startBackground(registrations.background)
+        await Task.yield()
         issues += app.makeConsole().problems()
         for check in registrations.checks {
             for text in await check.run(app) {
@@ -130,6 +133,7 @@ enum Boot {
             }
         }
         if !issues.isEmpty {
+            await app.shutdown()
             throw BootError(issues: issues)
         }
         return app

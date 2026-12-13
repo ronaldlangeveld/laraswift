@@ -995,26 +995,204 @@ struct RequestAppContract {
     }
 }
 
+// MARK: Background tasks
+
+/// One captured log line.
+struct LogLine: Sendable {
+    var level: Logger.Level
+    var message: String
+}
+
+/// A log handler that keeps every line.
+struct CapturingLogHandler: LogHandler {
+    let sink: Recorder<LogLine>
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .trace
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(event: LogEvent) {
+        sink.add(LogLine(level: event.level, message: "\(event.message)"))
+    }
+}
+
+struct TaskFailure: Error, CustomStringConvertible {
+    var description: String { "pool exploded" }
+}
+
+/// A background task that records its start, waits for cancellation, and then needs some time to stop.
+func probeTask(_ name: String, _ events: Recorder<String>) -> @Sendable (App) async throws -> Void {
+    { _ in
+        events.add("start:\(name)")
+        do {
+            try await Task.sleep(for: .seconds(3600))
+        } catch {
+            events.add("cancelled:\(name)")
+            // A detached task is not cancelled with this one, so this wait always runs to its end.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        }
+        events.add("finished:\(name)")
+    }
+}
+
+/// Polls until the condition holds. Returns false after five seconds.
+func waitUntil(_ condition: @Sendable () -> Bool) async -> Bool {
+    for _ in 0..<500 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
 @Suite("kernel.background")
 struct BackgroundContract {
-    @Test("boot starts each task after the services and before the checks, in registration order", .disabled("todo"))
-    func bootStartsEachTaskAfterTheServicesAndBeforeTheChecksInRegist() async throws {}
+    @Test("boot starts each task after the services and before the checks, in registration order")
+    func bootStartsEachTaskAfterTheServicesAndBeforeTheChecksInRegist() async throws {
+        let events = Recorder<String>()
+        let app = try await bootApp { registrar in
+            registrar.background("first", probeTask("first", events))
+            registrar.background("second", probeTask("second", events))
+            registrar.service(Directory.self) { _ in
+                events.add("service")
+                return Directory()
+            }
+            registrar.check("tasks") { app in
+                // The task bodies can run only after boot started them.
+                let started = await waitUntil { events.all.contains("start:first") && events.all.contains("start:second") }
+                events.add(started ? "check:tasks-running" : "check:tasks-missing")
+                return []
+            }
+        }
+        let all = events.all
+        #expect(all.first == "service")
+        #expect(all.contains("check:tasks-running"))
+        #expect(!all.contains("check:tasks-missing"))
+        #expect(all.firstIndex(of: "check:tasks-running")! > all.firstIndex(of: "start:first")!)
+        #expect(all.firstIndex(of: "check:tasks-running")! > all.firstIndex(of: "start:second")!)
+        // The tasks stay alive after boot until shutdown.
+        #expect(!all.contains("finished:first"))
+        await app.shutdown()
+        #expect(events.all.contains("finished:first"))
+        #expect(events.all.contains("finished:second"))
+    }
 
-    @Test("a task that throws is logged at error level with its name", .disabled("todo"))
-    func aTaskThatThrowsIsLoggedAtErrorLevelWithItsName() async throws {}
+    @Test("a task that throws is logged at error level with its name")
+    func aTaskThatThrowsIsLoggedAtErrorLevelWithItsName() async throws {
+        let lines = Recorder<LogLine>()
+        let app = try await bootApp { registrar in
+            registrar.service(Logger.self) { _ in Logger(label: "test", factory: { _ in CapturingLogHandler(sink: lines) }) }
+            registrar.background("database-pool") { _ in throw TaskFailure() }
+            registrar.background("quiet") { _ in }
+        }
+        let logged = await waitUntil { !lines.all.isEmpty }
+        #expect(logged)
+        let line = try #require(lines.all.first)
+        #expect(line.level == .error)
+        #expect(line.message.contains("database-pool"))
+        #expect(line.message.contains("pool exploded"))
+        // A task that returns or is cancelled is not an error, and boot did not fail.
+        #expect(lines.all.count == 1)
+        await app.shutdown()
+        #expect(lines.all.count == 1)
+        #expect(text(await send(app, .get, "/up")) == "OK")
+    }
 
-    @Test("when boot throws BootError after the tasks started, it cancels them and waits for them first", .disabled("todo"))
-    func whenBootThrowsBooterrorAfterTheTasksStartedItCancelsThemAndW() async throws {}
+    @Test("when boot throws BootError after the tasks started, it cancels them and waits for them first")
+    func whenBootThrowsBooterrorAfterTheTasksStartedItCancelsThemAndW() async throws {
+        let events = Recorder<String>()
+        let options = makeOptions { registrar in
+            registrar.background("pool", probeTask("pool", events))
+            registrar.check("database") { _ in
+                _ = await waitUntil { events.all.contains("start:pool") }
+                return ["cannot connect"]
+            }
+        }
+        do {
+            _ = try await App.boot(options)
+            Issue.record("boot must throw")
+        } catch {
+            #expect(error.issues == ["database: cannot connect"])
+        }
+        // The task needs 100 ms to stop after the cancel: boot waited for it.
+        #expect(events.all == ["start:pool", "cancelled:pool", "finished:pool"])
+    }
 }
+
+/// A service that tells the order of boot.
+struct Directory: Sendable {}
 
 @Suite("kernel.shutdown")
 struct ShutdownContract {
-    @Test("cancels every background task and waits until each one returns", .disabled("todo"))
-    func cancelsEveryBackgroundTaskAndWaitsUntilEachOneReturns() async throws {}
+    @Test("cancels every background task and waits until each one returns")
+    func cancelsEveryBackgroundTaskAndWaitsUntilEachOneReturns() async throws {
+        let events = Recorder<String>()
+        let app = try await bootApp { registrar in
+            registrar.background("one", probeTask("one", events))
+            registrar.background("two", probeTask("two", events))
+        }
+        #expect(await waitUntil { events.all.filter { $0.hasPrefix("start:") }.count == 2 })
+        await app.shutdown()
+        // Every task is finished when shutdown returns, although each one needs 100 ms to stop.
+        #expect(Set(events.all) == ["start:one", "start:two", "cancelled:one", "cancelled:two", "finished:one", "finished:two"])
+        #expect(events.all.count == 6)
+    }
 
-    @Test("a second call returns at once", .disabled("todo"))
-    func aSecondCallReturnsAtOnce() async throws {}
+    @Test("a second call returns at once")
+    func aSecondCallReturnsAtOnce() async throws {
+        let events = Recorder<String>()
+        let app = try await bootApp { registrar in
+            registrar.background("one", probeTask("one", events))
+        }
+        await app.shutdown()
+        let before = events.all
+        let clock = ContinuousClock()
+        let elapsed = await clock.measure { await app.shutdown() }
+        #expect(elapsed < .milliseconds(50))
+        #expect(events.all == before)
+        // An app without tasks also stops at once.
+        let plain = try await bootApp()
+        await plain.shutdown()
+        await plain.shutdown()
+    }
 
-    @Test("serve() calls it after a graceful shutdown, and App.main calls it after the command or the server ends", .disabled("todo"))
-    func serveCallsItAfterAGracefulShutdownAndAppMainCallsItAfterTheC() async throws {}
+    @Test("serve() calls it after a graceful shutdown, and App.main calls it after the command or the server ends")
+    func serveCallsItAfterAGracefulShutdownAndAppMainCallsItAfterTheC() async throws {
+        // serve()
+        let serveEvents = Recorder<String>()
+        let port = freePort()
+        let app = try await bootApp(["SERVER_HOST": "127.0.0.1", "SERVER_PORT": String(port)]) { registrar in
+            registrar.background("pool", probeTask("pool", serveEvents))
+        }
+        let server = Task { try await app.serve() }
+        let response = try await getLive(port: port, "/up")
+        #expect(response.body == "OK")
+        #expect(!serveEvents.all.contains("finished:pool"))
+        server.cancel()
+        try await server.value
+        #expect(serveEvents.all.contains("finished:pool"))
+
+        // App.main with a command.
+        let commandEvents = Recorder<String>()
+        let commandOptions = makeOptions { registrar in
+            registrar.background("pool", probeTask("pool", commandEvents))
+            registrar.command { _ in ExitCommand(code: 5) }
+        }
+        #expect(await App.main(commandOptions, arguments: ["exit:with"]) == 5)
+        #expect(commandEvents.all == ["start:pool", "cancelled:pool", "finished:pool"])
+
+        // App.main with the server.
+        let mainEvents = Recorder<String>()
+        let mainPort = freePort()
+        let mainOptions = makeOptions(["SERVER_PORT": String(mainPort)]) { registrar in
+            registrar.background("pool", probeTask("pool", mainEvents))
+        }
+        let main = Task { await App.main(mainOptions, arguments: ["serve"]) }
+        _ = try await getLive(port: mainPort, "/up")
+        main.cancel()
+        #expect(await main.value == 0)
+        #expect(mainEvents.all == ["start:pool", "cancelled:pool", "finished:pool"])
+    }
 }

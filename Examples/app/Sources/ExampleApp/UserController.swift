@@ -17,7 +17,7 @@ struct NewUser: Validatable {
 
 /// Validates the input and stores a new user. Fails when the email is already in use.
 func createUser(from request: Request) async throws -> User {
-    let input = try request.validate(NewUser.self)
+    let input = try await request.validate(NewUser.self)
     let store = request.services.require(UserStore.self)
     if await store.find(email: input.email) != nil {
         throw ValidationError(errors: ["email": ["The email has already been taken."]])

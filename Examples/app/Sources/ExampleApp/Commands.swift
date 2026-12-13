@@ -12,9 +12,10 @@ struct CreateUserCommand: Command {
         let name = input.argument("name") ?? ""
         let email = input.argument("email") ?? ""
         let password = input.option("password") ?? randomString(length: 16)
-        let errors = validate(
+        let errors = try await validate(
             ["name": .string(name), "email": .string(email), "password": .string(password)],
-            rules: ["name": [.required, .max(255)], "email": [.required, .email], "password": [.min(8)]]
+            rules: ["name": [.required, .max(255)], "email": [.required, .email], "password": [.min(8)]],
+            services: Services()
         )
         if !errors.isEmpty {
             for field in errors.keys.sorted() {

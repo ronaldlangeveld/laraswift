@@ -16,6 +16,7 @@ struct Registrations: Sendable {
     var shared: [String: JSONValue] = [:]
     var renderers: [ErrorRenderer] = []
     var checks: [BootCheck] = []
+    var background: [BackgroundEntry] = []
     var bootRoutes: [Route] = []
 }
 
@@ -43,6 +44,12 @@ struct ServiceEntry: Sendable {
 struct BootCheck: Sendable {
     var name: String
     var run: @Sendable (App) async -> [String]
+}
+
+/// One background task.
+struct BackgroundEntry: Sendable {
+    var name: String
+    var run: @Sendable (App) async throws -> Void
 }
 
 /// Applies the edits to the groups in order. Returns the problems.

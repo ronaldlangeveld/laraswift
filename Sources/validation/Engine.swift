@@ -11,10 +11,12 @@ struct RuleContext: Sendable {
     let input: JSONValue
     /// True when the field also has integer or numeric.
     let hasNumericRule: Bool
+    /// The app services, for rules that need them.
+    let services: Services
 }
 
 /// Runs the rules of one concrete field and returns the failed messages in rule order.
-func check(path: String, rules: [Rule], input: JSONValue) -> [String] {
+func checkField(path: String, rules: [Rule], input: JSONValue, services: Services) async throws -> [String] {
     let value = lookup(path, in: input)
     let kinds = rules.map(\.kind)
     if value == nil && kinds.contains(where: { if case .sometimes = $0 { true } else { false } }) {
@@ -22,7 +24,7 @@ func check(path: String, rules: [Rule], input: JSONValue) -> [String] {
     }
     let nullable = kinds.contains { if case .nullable = $0 { true } else { false } }
     let hasNumericRule = kinds.contains { if case .numericType = $0 { true } else { false } }
-    let context = RuleContext(path: path, value: value, input: input, hasNumericRule: hasNumericRule)
+    let context = RuleContext(path: path, value: value, input: input, hasNumericRule: hasNumericRule, services: services)
 
     var messages: [String] = []
     for rule in rules {
@@ -30,7 +32,7 @@ func check(path: String, rules: [Rule], input: JSONValue) -> [String] {
         case .nullable, .sometimes:
             continue
         case .implicit:
-            if !rule.check(context) {
+            if try await !rule.run(context) {
                 messages.append(rule.render(context))
                 // As in Laravel: a failed required or accepted stops the other rules.
                 return messages
@@ -40,7 +42,7 @@ func check(path: String, rules: [Rule], input: JSONValue) -> [String] {
             if nullable && (value == .null || value == .string("")) { continue }
             // As in Laravel: a blank string is checked only by implicit rules.
             if case .string(let text) = value, text.allSatisfy(\.isWhitespace) { continue }
-            if !rule.check(context) {
+            if try await !rule.run(context) {
                 messages.append(rule.render(context))
             }
         }

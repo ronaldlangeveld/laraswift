@@ -100,13 +100,13 @@ struct HarnessApp: Package {
             }
             _ = router.get("/go") { _ in Response.redirect(to: "http://localhost/plain") }
             _ = router.post("/sign-up") { request in
-                _ = try request.validate(SignUp.self)
+                _ = try await request.validate(SignUp.self)
                 return Response.redirect(to: "/hello")
             }
         }
         registrar.apiRoutes { router in
             _ = router.post("/sign-up") { request in
-                let input = try request.validate(SignUp.self)
+                let input = try await request.validate(SignUp.self)
                 return try Response.created(["email": input.email])
             }
         }

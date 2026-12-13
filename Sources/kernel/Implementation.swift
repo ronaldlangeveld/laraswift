@@ -97,6 +97,11 @@ public final class Registrar: @unchecked Sendable {
         mutate { $0.renderers.append(renderer) }
     }
 
+    /// Registers a task that runs while the app is alive (for example a connection pool).
+    public func background(_ name: String, _ run: @escaping @Sendable (App) async throws -> Void) {
+        mutate { $0.background.append(BackgroundEntry(name: name, run: run)) }
+    }
+
     /// Registers a startup check.
     public func check(_ name: String, _ check: @escaping @Sendable (App) async -> [String]) {
         mutate { $0.checks.append(BootCheck(name: name, run: check)) }
@@ -138,6 +143,9 @@ public final class App: Sendable {
     private let configValue: Config
     // Written once during boot, before the app is returned. Read only after that.
     nonisolated(unsafe) private var servicesValue: Services
+    // The background tasks. The lock guards them: boot, shutdown and serve can run on different threads.
+    private let taskLock = NSLock()
+    nonisolated(unsafe) private var tasks: [Task<Void, Never>] = []
 
     init(
         config: Config,
@@ -209,7 +217,28 @@ public final class App: Sendable {
 
     /// Runs the HTTP server.
     public func serve() async throws {
-        try await runServer(onRunning: nil)
+        do {
+            try await runServer(onRunning: nil)
+        } catch {
+            await shutdown()
+            throw error
+        }
+        await shutdown()
+    }
+
+    /// Stops the background tasks.
+    public func shutdown() async {
+        let running = taskLock.withLock {
+            let running = tasks
+            tasks = []
+            return running
+        }
+        for task in running {
+            task.cancel()
+        }
+        for task in running {
+            await task.value
+        }
     }
 
     /// Runs a console command.
@@ -238,19 +267,39 @@ public final class App: Sendable {
             }
             return 1
         }
+        let code: Int32
         if arguments.isEmpty || arguments == ["serve"] {
             do {
                 try await app.serve()
-                return 0
+                code = 0
             } catch {
                 writeStandardError("The server stopped with an error: \(error)\n")
-                return 1
+                code = 1
             }
+        } else {
+            code = await app.runCommand(arguments, output: standardCommandOutput())
         }
-        return await app.runCommand(arguments, output: standardCommandOutput())
+        await app.shutdown()
+        return code
     }
 
     // MARK: Internal
+
+    /// Starts the background tasks in order. They are unstructured tasks that the app owns until shutdown.
+    func startBackground(_ entries: [BackgroundEntry]) {
+        let started = entries.map { entry in
+            Task { [logger] in
+                do {
+                    try await entry.run(self)
+                } catch is CancellationError {
+                    // A normal stop.
+                } catch {
+                    logger.error("Background task \(entry.name) failed: \(error)", metadata: ["task": "\(entry.name)"])
+                }
+            }
+        }
+        taskLock.withLock { tasks += started }
+    }
 
     func makeConsole() -> Console {
         let builtIns: [any Command] = [
