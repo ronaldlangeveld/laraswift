@@ -315,8 +315,8 @@ let package = Package(
             dependencies: ["LaraswiftClock", "LaraswiftConfig", "LaraswiftConsole", "LaraswiftDatabase", "LaraswiftDatabasePackage", "LaraswiftDatabaseValidation", "LaraswiftEncryption", "LaraswiftEnv", "LaraswiftErrorHandling", "LaraswiftHashing", "LaraswiftHttp", "LaraswiftKernel", "Laraswift", "LaraswiftLeafViews", "LaraswiftMiddleware", "LaraswiftMigrations", "LaraswiftModels", "LaraswiftPostgresDriver", "LaraswiftQuery", "LaraswiftRouting", "LaraswiftSchema", "LaraswiftSession", "LaraswiftSql", "LaraswiftSqliteDriver", "LaraswiftTestHarness", "LaraswiftUrls", "LaraswiftValidation", "LaraswiftViews", "LaraswiftWebMiddleware", "ExampleApp"],
             path: "Tests/flows"
         ),
-        .target(name: "ExampleApp", dependencies: ["Laraswift"], path: "Examples/app/Sources/ExampleApp", resources: [.copy("Resources/views")]),
-        .executableTarget(name: "example", dependencies: ["ExampleApp"], path: "Examples/app/Sources/example"),
+        .target(name: "ExampleApp", dependencies: ["Laraswift", "LaraswiftDatabase", "LaraswiftDatabasePackage", "LaraswiftDatabaseValidation", "LaraswiftMigrations", "LaraswiftModels", "LaraswiftQuery", "LaraswiftSchema"], path: "Examples/app/Sources/ExampleApp", resources: [.copy("Resources/views")]),
+        .executableTarget(name: "example", dependencies: ["ExampleApp", "LaraswiftDatabasePackage"], path: "Examples/app/Sources/example"),
     ],
     swiftLanguageModes: [.v6]
 )

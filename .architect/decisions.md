@@ -134,3 +134,9 @@ Decision: contract reopened for change (af reopen); details follow when it is ap
 Modules: database-package
 Context: Contract change request from implementation: Database.init needs any WallClock (clock) and PostgresDriver.init needs a Logger (swift-log). Add clock to dependsOn and swift-log to packages. The API does not change.
 Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-014 · 2026-12-13 · End of iteration 2a
+Modules: schema, (example app)
+- schema: CREATE TABLE writes the foreign keys after all columns. SQLite rejects a column after a table constraint, so a column after foreignId().constrained() failed. The crud and validation flows found this bug. The fix is in the implementation; the contract does not change.
+- Example app: the ExampleApp target depends on the database modules directly (blueprint config extraTargets). The Laraswift umbrella does not re-export them, so an app without a database does not build the drivers.
+- Known limits for later: Query.having always quotes the name, so a select alias in HAVING works on SQLite only (needs a havingRaw contract change); a boot against an unreachable Postgres returns after about 10 seconds (the check times out after 5 seconds, and the pool shutdown waits for the PostgresNIO connect timeout); SQLite execute runs 2 extra queries to count changed rows.

@@ -11,6 +11,8 @@
 <label>Password <input type="password" name="password"></label>
 #if(error("password")):<p class="error">#error("password")</p>#endif
 <label>Confirm password <input type="password" name="password_confirmation"></label>
+<label>Team id (optional) <input name="team_id" value="#old("team_id")"></label>
+#if(error("team_id")):<p class="error">#error("team_id")</p>#endif
 <p><button type="submit">Create user</button></p>
 </form>
 <p><a href="#route("users.index")">Back to users</a></p>

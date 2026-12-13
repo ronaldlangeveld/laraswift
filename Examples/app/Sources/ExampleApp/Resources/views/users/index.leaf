@@ -4,9 +4,18 @@
 <h1>Users</h1>
 #if(lastAdded):<p>You last added #(lastAdded).</p>#endif
 <ul class="users">
-#for(user in users):<li>#(user.name) &lt;#(user.email)&gt; · <a href="#(user.invitation)">invitation</a></li>
+#for(user in users):<li>#(user.name) &lt;#(user.email)&gt; · <a href="#(user.invitation)">invitation</a>
+#if(count(user.posts) > 0):<ul class="posts">
+#for(post in user.posts):<li><a href="#(post.url)">#(post.title)</a></li>
+#endfor
+</ul>#endif
+</li>
 #endfor
 </ul>
+<p class="pager">Page #(pagination.currentPage) of #(pagination.lastPage) (#(pagination.total) users)
+#if(pagination.prevUrl):<a href="#(pagination.prevUrl)">Previous</a>#endif
+#if(pagination.nextUrl):<a href="#(pagination.nextUrl)">Next</a>#endif
+</p>
 <p><a href="#route("users.create")">Add a user</a></p>
 #endexport
 #endextend

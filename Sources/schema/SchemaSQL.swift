@@ -57,20 +57,22 @@ struct SchemaSQL {
 
     func createStatements(table: String, ops: [SchemaOp]) throws -> [String] {
         var definitions: [String] = []
+        // Table constraints come after all columns: SQLite rejects a column after a constraint.
+        var constraints: [String] = []
         var indexes: [String] = []
         for op in ops {
             switch op {
             case .column(let column):
                 definitions.append(columnSQL(column))
             case .foreign(let key):
-                definitions.append(foreignKeySQL(key))
+                constraints.append(foreignKeySQL(key))
             case .index(let spec):
                 indexes.append(indexSQL(table: table, spec: spec))
             case .dropColumn, .renameColumn, .dropIndex:
                 throw SchemaError.unsupported("dropColumn, renameColumn and dropIndex work only when you change a table")
             }
         }
-        let create = "CREATE TABLE \(dialect.quote(table)) (\(definitions.joined(separator: ", ")))"
+        let create = "CREATE TABLE \(dialect.quote(table)) (\((definitions + constraints).joined(separator: ", ")))"
         return [create] + indexes
     }
 

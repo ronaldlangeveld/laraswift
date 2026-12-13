@@ -88,8 +88,8 @@
           "HummingbirdBcrypt"
         ],
         "extraTargets": [
-          ".target(name: \"ExampleApp\", dependencies: [\"Laraswift\"], path: \"Examples/app/Sources/ExampleApp\", resources: [.copy(\"Resources/views\")])",
-          ".executableTarget(name: \"example\", dependencies: [\"ExampleApp\"], path: \"Examples/app/Sources/example\")"
+          ".target(name: \"ExampleApp\", dependencies: [\"Laraswift\", \"LaraswiftDatabase\", \"LaraswiftDatabasePackage\", \"LaraswiftDatabaseValidation\", \"LaraswiftMigrations\", \"LaraswiftModels\", \"LaraswiftQuery\", \"LaraswiftSchema\"], path: \"Examples/app/Sources/ExampleApp\", resources: [.copy(\"Resources/views\")])",
+          ".executableTarget(name: \"example\", dependencies: [\"ExampleApp\", \"LaraswiftDatabasePackage\"], path: \"Examples/app/Sources/example\")"
         ],
         "flowDependencies": [
           "ExampleApp"

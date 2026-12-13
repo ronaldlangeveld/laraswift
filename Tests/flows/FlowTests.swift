@@ -5,6 +5,15 @@
 import ExampleApp
 import Foundation
 import Laraswift
+import LaraswiftClock
+import LaraswiftDatabase
+import LaraswiftDatabasePackage
+import LaraswiftMigrations
+import LaraswiftModels
+import LaraswiftQuery
+import LaraswiftSchema
+import LaraswiftSql
+import LaraswiftSqliteDriver
 import LaraswiftTestHarness
 import Logging
 import Testing
@@ -18,7 +27,23 @@ private func bootExample(
 ) async throws -> TestApp {
     var values = ["BCRYPT_ROUNDS": "4"]
     values.merge(environment) { _, new in new }
-    return try await TestApp.boot(Options(app: ExampleApp(), viewEngine: leafViewEngine()), environment: values, override: override)
+    return try await TestApp.boot(exampleOptions(), environment: values, override: override)
+}
+
+/// The options of the example app with the database package. TestApp gives it SQLite in memory
+/// and DB_MIGRATE=auto, so each test has a fresh, migrated database.
+private func exampleOptions(
+    environment: [String: String]? = nil,
+    envFile: String = ".env",
+    migrations: [any Migration] = ExampleApp.migrations
+) -> Options {
+    Options(
+        app: ExampleApp(),
+        packages: [DatabasePackage(migrations: migrations)],
+        environment: environment,
+        envFile: envFile,
+        viewEngine: leafViewEngine()
+    )
 }
 
 /// A new empty temporary folder.
@@ -70,6 +95,10 @@ private final class Lines: @unchecked Sendable {
         lock.withLock { values }
     }
 
+    func reset() {
+        lock.withLock { values.removeAll() }
+    }
+
     var text: String {
         all.joined(separator: "\n")
     }
@@ -115,14 +144,14 @@ func flowBoot() async throws {
     // 1. A valid .env file.
     let folder = try temporaryFolder()
     let envFile = folder.appendingPathComponent(".env")
-    try "APP_NAME=\"Flow App\"\nAPP_KEY=\(EncryptionKey.generate().text)\nSERVER_PORT=8081\n"
+    try "APP_NAME=\"Flow App\"\nAPP_KEY=\(EncryptionKey.generate().text)\nSERVER_PORT=8081\nDATABASE_URL=sqlite::memory:\n"
         .write(to: envFile, atomically: true, encoding: .utf8)
-    let app = try await App.boot(Options(app: ExampleApp(), environment: [:], envFile: envFile.path, viewEngine: leafViewEngine()))
+    let app = try await App.boot(exampleOptions(environment: [:], envFile: envFile.path))
     #expect(app.config.app.name == "Flow App")
     #expect(app.config.server.port == 8081)
     let names = Set(app.routes.compactMap(\.name))
     #expect(names.isSuperset(of: ["home", "users.index", "users.create", "users.store", "api.users.store", "api.users.show"]))
-    #expect(app.services.get(UserStore.self) != nil)
+    #expect(app.services.get(Database.self) != nil)
     #expect(app.services.get(Encrypter.self) != nil)
     #expect(app.services.get(URLGenerator.self) != nil)
 
@@ -137,10 +166,11 @@ func flowBoot() async throws {
     #expect(usersIndex?.at("middleware") == ["EncryptCookies", "StartSession", "ValidateCSRFToken"])
     let apiStore = rows.first { $0.at("name") == "api.users.store" }
     #expect(apiStore?.at("middleware") == [])
+    await app.shutdown()
 
     // 2. No APP_KEY, a bad SERVER_PORT and a second route named "home".
     let badEnv = folder.appendingPathComponent("bad.env")
-    try "SERVER_PORT=eighty\n".write(to: badEnv, atomically: true, encoding: .utf8)
+    try "SERVER_PORT=eighty\nDATABASE_URL=sqlite::memory:\n".write(to: badEnv, atomically: true, encoding: .utf8)
     struct DuplicateNameApp: Package {
         let name = "example"
         func register(_ registrar: Registrar) throws {
@@ -152,7 +182,13 @@ func flowBoot() async throws {
     }
     var issues: [String] = []
     do {
-        _ = try await App.boot(Options(app: DuplicateNameApp(), environment: [:], envFile: badEnv.path, viewEngine: leafViewEngine()))
+        _ = try await App.boot(Options(
+            app: DuplicateNameApp(),
+            packages: [DatabasePackage(migrations: ExampleApp.migrations)],
+            environment: [:],
+            envFile: badEnv.path,
+            viewEngine: leafViewEngine()
+        ))
         Issue.record("The boot did not fail.")
     } catch {
         issues = error.issues
@@ -206,6 +242,7 @@ func flowWebRequest() async throws {
     _ = try second.assertStatus(.ok).assertSee("Laraswift Example")
     // 2. The same session continues.
     #expect(try sessionID(second) == firstID)
+    await test.shutdown()
 }
 
 /// Flow: A form post fails validation, then passes
@@ -265,6 +302,7 @@ func flowFormValidation() async throws {
         .assertSee("User Ada Lovelace was created.")
         .assertSee("Ada Lovelace <ada@example.com>")
     _ = try await test.get("/users").assertStatus(.ok).assertDontSee("was created").assertSee("Ada Lovelace")
+    await test.shutdown()
 }
 
 /// Flow: A JSON client uses the API
@@ -305,6 +343,7 @@ func flowApiRequest() async throws {
         .assertJSON("data.name", "Grace Hopper")
         .assertJSON("data", ["id": 1, "name": "Grace Hopper", "email": "grace@example.com"])
     _ = try await test.getJSON("/api/users/1").assertStatus(.ok).assertJSON("data.email", "grace@example.com")
+    _ = try await test.getJSON("/api/users").assertStatus(.ok).assertJSON("total", 1).assertJSON("data.0.name", "Grace Hopper")
 
     // The same email again is a validation error.
     let duplicate = try await post(["name": "Grace", "email": "grace@example.com", "password": "compilers", "password_confirmation": "compilers"])
@@ -314,7 +353,8 @@ func flowApiRequest() async throws {
     _ = try await test.getJSON("/api/users/grace").assertStatus(.notFound)
         .assertHeader("Content-Type", "application/json")
         .assertJSON("message", "Not Found")
-    _ = try await test.getJSON("/api/users/42").assertStatus(.notFound).assertJSON("message", "User not found.")
+    _ = try await test.getJSON("/api/users/42").assertStatus(.notFound).assertJSON("message", "No query results for model User 42.")
+    await test.shutdown()
 }
 
 /// Flow: Errors become safe responses
@@ -362,6 +402,8 @@ func flowErrors() async throws {
     _ = try wrongMethod.assertStatus(.methodNotAllowed)
     let allow = try #require(wrongMethod.response.headers[.allow])
     #expect(allow.contains("GET") && allow.contains("POST"))
+    await production.shutdown()
+    await debug.shutdown()
 }
 
 /// Flow: The app binary runs commands
@@ -377,8 +419,8 @@ func flowConsoleCommand() async throws {
     // 1. key:generate works without APP_KEY and keeps the other lines.
     let folder = try temporaryFolder()
     let envFile = folder.appendingPathComponent(".env")
-    try "APP_NAME=Console\nBCRYPT_ROUNDS=4\n".write(to: envFile, atomically: true, encoding: .utf8)
-    let options = Options(app: ExampleApp(), environment: [:], envFile: envFile.path, viewEngine: leafViewEngine())
+    try "APP_NAME=Console\nBCRYPT_ROUNDS=4\nDATABASE_URL=sqlite::memory:\nDB_MIGRATE=auto\n".write(to: envFile, atomically: true, encoding: .utf8)
+    let options = exampleOptions(environment: [:], envFile: envFile.path)
     #expect(await App.main(options, arguments: ["key:generate"]) == 0)
     let contents = try String(contentsOf: envFile, encoding: .utf8)
     #expect(contents.contains("APP_NAME=Console"))
@@ -413,6 +455,7 @@ func flowConsoleCommand() async throws {
     let unknown = capturedOutput()
     #expect(await app.runCommand(["users:delete"], output: unknown.output) == 1)
     #expect(unknown.errors.text.contains("users:delete"))
+    await app.shutdown()
 }
 
 /// Flow: A feature test drives the app in memory
@@ -425,11 +468,12 @@ func flowConsoleCommand() async throws {
 /// 4. move the TestClock and see the session expire
 @Test("flow: A feature test drives the app in memory")
 func flowFeatureTest() async throws {
-    // 1. A fake user store with one user.
-    let fake = UserStore(users: [User(id: 7, name: "Grace Hopper", email: "grace@example.com", passwordHash: "-")])
+    // 1. A fresh database (SQLite in memory) with one user and a fake service next to it.
     let test = try await bootExample { registrar in
-        registrar.service(UserStore.self) { _ in fake }
+        registrar.service(Greeting.self) { _ in Greeting(text: "Fake") }
     }
+    #expect(test.app.services.require(Greeting.self).text == "Fake")
+    let grace = try await User.create(test.db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
     _ = try await test.get("/users").assertViewHas("users.0.name", "Grace Hopper")
 
     // 2. Post the form and follow the redirect.
@@ -446,18 +490,19 @@ func flowFeatureTest() async throws {
     _ = try page.assertStatus(.ok)
         .assertViewIs("users.index")
         .assertViewHas("users.1.name", "Ada Lovelace")
-        .assertViewHas("users.1.id", 8)
+        .assertViewHas("users.1.id", 2)
         .assertViewHas("lastAdded", "Ada Lovelace")
         .assertSessionHas("last_added", "Ada Lovelace")
         .assertSee("User Ada Lovelace was created.")
         .assertSee("You last added Ada Lovelace.")
-    #expect(await fake.count() == 2)
-    #expect(await fake.find(email: "ada@example.com")?.passwordHash.hasPrefix("$2") == true)
+    #expect(try await User.query(test.db).count() == 2)
+    let ada = try #require(try await User.query(test.db).where("email", "ada@example.com").first(User.self))
+    #expect(ada.passwordHash.hasPrefix("$2"))
 
     // The signed invitation link works, and a changed link gives 403.
     let link = try #require(page.response.viewPayload?.data["users"]?.at("1.invitation")?.stringValue)
     _ = try await test.get(pathAndQuery(link)).assertStatus(.ok).assertSee("Welcome, Ada Lovelace")
-    _ = try await test.get(pathAndQuery(link).replacingOccurrences(of: "/users/8/", with: "/users/7/")).assertStatus(.forbidden)
+    _ = try await test.get(pathAndQuery(link).replacingOccurrences(of: "/users/2/", with: "/users/\(grace.id ?? 0)/")).assertStatus(.forbidden)
 
     // 4. Move the clock past the session lifetime: the session is gone.
     test.clock.advance(by: TimeInterval(test.app.config.session.lifetime * 60 + 1))
@@ -466,6 +511,7 @@ func flowFeatureTest() async throws {
     #expect(throws: TestFailure.self) {
         _ = try expired.assertSessionHas("last_added", "Ada Lovelace")
     }
+    await test.shutdown()
 }
 
 /// Flow: An HTML page uses a layout, helpers and error views
@@ -509,6 +555,7 @@ func flowHtmlPage() async throws {
     _ = try missing.assertStatus(.notFound).assertSee("404 Not Found")
     #expect(missing.text.contains("<title>Not Found · Laraswift Example</title>"))
     #expect(missing.text.contains(#"<a href="\#(usersIndex)">Users</a>"#))
+    await test.shutdown()
 }
 
 // MARK: - Package flow
@@ -627,7 +674,8 @@ func flowPackage() async throws {
     try FileManager.default.createDirectory(at: views.appendingPathComponent("hello"), withIntermediateDirectories: true)
     try #"#extend("layouts/app"):#export("title"):Hello#endexport#export("content"):<p class="greeting">#shout(greeting), #(name)! (from #(package.name))</p>#endexport#endextend"#
         .write(to: views.appendingPathComponent("hello/greeting.leaf"), atomically: true, encoding: .utf8)
-    let options = Options(app: ExampleWithHello(), packages: [HelloPackage(viewsPath: views.path)], viewEngine: leafViewEngine())
+    let database = DatabasePackage(migrations: ExampleApp.migrations)
+    let options = Options(app: ExampleWithHello(), packages: [database, HelloPackage(viewsPath: views.path)], viewEngine: leafViewEngine())
     let test = try await TestApp.boot(options, environment: ["HELLO_GREETING": "Ahoy"], override: { _ in })
 
     // 2 and 3. A request uses the route, view folder, helper, shared data, service and middleware.
@@ -650,16 +698,106 @@ func flowPackage() async throws {
     let (output, lines, _) = capturedOutput()
     #expect(await test.app.runCommand(["hello:greet", "Ada", "--loud"], output: output) == 0)
     #expect(lines.text.trimmingCharacters(in: .whitespacesAndNewlines) == "AHOY, ADA!")
+    await test.shutdown()
 
     // 4. A failing package check stops the boot.
     let missing = views.appendingPathComponent("missing").path
-    let broken = Options(app: ExampleWithHello(), packages: [HelloPackage(viewsPath: missing)], viewEngine: leafViewEngine())
+    let broken = Options(app: ExampleWithHello(), packages: [database, HelloPackage(viewsPath: missing)], viewEngine: leafViewEngine())
     do {
         _ = try await TestApp.boot(broken, environment: [:], override: { _ in })
         Issue.record("The boot did not fail.")
     } catch {
         #expect(error.issues == ["hello: The view folder \(missing) is missing."])
     }
+}
+
+// MARK: - Database flows
+
+/// A migration that creates a table and then fails: the table must not stay.
+private struct BrokenMigration: Migration {
+    var name: String { "2026_12_13_000099_break_things" }
+
+    func up(_ schema: Schema) async throws {
+        try await schema.create("broken") { table in
+            table.id()
+        }
+        throw PlannedFailure(text: "The flow broke this migration.")
+    }
+}
+
+/// A migration after the failing one: the run must stop before it.
+private struct NeverRunsMigration: Migration {
+    var name: String { "2026_12_13_000100_never_runs" }
+
+    func up(_ schema: Schema) async throws {
+        try await schema.create("never_created") { table in
+            table.id()
+        }
+    }
+}
+
+/// An error that a test throws on purpose.
+private struct PlannedFailure: Error, CustomStringConvertible {
+    var text = "planned"
+    var description: String { text }
+}
+
+/// The example app with a second route named "home".
+private struct ExampleWithDuplicateRoute: Package {
+    let name = "example"
+
+    func register(_ registrar: Registrar) throws {
+        try ExampleApp().register(registrar)
+        registrar.routes { router in
+            router.get("/welcome") { _ in Response.text("Welcome") }.name("home")
+        }
+    }
+}
+
+/// A driver that records every SQL statement and passes it on to a real driver.
+private final class CountingDriver: DatabaseDriver, @unchecked Sendable {
+    let inner: any DatabaseDriver
+    let statements: Lines
+
+    init(inner: any DatabaseDriver, statements: Lines) {
+        self.inner = inner
+        self.statements = statements
+    }
+
+    var dialect: SQLDialect { inner.dialect }
+
+    func withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T {
+        let statements = statements
+        return try await inner.withConnection { connection in
+            try await body(CountingConnection(inner: connection, statements: statements))
+        }
+    }
+
+    func run() async throws {
+        try await inner.run()
+    }
+}
+
+private struct CountingConnection: DatabaseConnection {
+    let inner: any DatabaseConnection
+    let statements: Lines
+
+    func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
+        statements.append(sql)
+        return try await inner.query(sql, bindings)
+    }
+
+    func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int {
+        statements.append(sql)
+        return try await inner.execute(sql, bindings)
+    }
+}
+
+/// The form fields of a valid new user.
+private func newUserForm(name: String, email: String, teamId: String? = nil) -> [String: String] {
+    var form = ["name": name, "email": email, "password": "analytical", "password_confirmation": "analytical"]
+    if let teamId { form["team_id"] = teamId }
+    return form
 }
 
 /// Flow: The operator runs the migrations
@@ -670,8 +808,134 @@ func flowPackage() async throws {
 /// 2. migrate:status lists them as ran with batch 1
 /// 3. a second migrate prints Nothing to migrate.
 /// 4. a failing migration rolls back, stops the run and returns 1
-@Test("flow: The operator runs the migrations", .disabled("todo"))
-func flowMigrate() async throws {}
+@Test("flow: The operator runs the migrations")
+func flowMigrate() async throws {
+    let folder = try temporaryFolder()
+    let noEnvFile = folder.appendingPathComponent("none.env").path
+    /// Boots the app on a SQLite file. DB_MIGRATE is not set, so the boot check does not migrate.
+    func boot(file: String, migrations: [any Migration]) async throws -> App {
+        let environment = [
+            "APP_KEY": EncryptionKey.generate().text,
+            "DATABASE_URL": "sqlite:\(file)",
+            "BCRYPT_ROUNDS": "4",
+        ]
+        return try await App.boot(exampleOptions(environment: environment, envFile: noEnvFile, migrations: migrations))
+    }
+    func run(_ app: App, _ arguments: [String]) async -> (code: Int32, out: String, err: String) {
+        let captured = capturedOutput()
+        let code = await app.runCommand(arguments, output: captured.output)
+        return (code, captured.lines.text, captured.errors.text)
+    }
+    func tables(_ app: App) async throws -> Set<String> {
+        let rows = try await app.db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [])
+        return Set(rows.compactMap { $0.value("name").flatMap { value in if case .string(let text) = value { text } else { nil } } })
+    }
+
+    // 1. The boot did not migrate: the database is empty and every migration is pending.
+    let file = folder.appendingPathComponent("app.sqlite").path
+    let app = try await boot(file: file, migrations: ExampleApp.migrations)
+    #expect(try await tables(app).isEmpty)
+    let before = await run(app, ["migrate:status"])
+    #expect(before.code == 0)
+    #expect(before.out.components(separatedBy: "Pending").count - 1 == 3, "\(before.out)")
+
+    // The pending migrations run in name order.
+    let first = await run(app, ["migrate"])
+    #expect(first.code == 0)
+    #expect(first.out.split(separator: "\n").map(String.init) == [
+        "Migrated: 2026_12_13_000001_create_teams_table",
+        "Migrated: 2026_12_13_000002_create_users_table",
+        "Migrated: 2026_12_13_000003_create_posts_table",
+    ], "\(first.out)")
+    #expect(try await tables(app) == ["migrations", "teams", "users", "posts"])
+
+    // 2. migrate:status lists them as ran with batch 1.
+    let status = await run(app, ["migrate:status"])
+    #expect(status.code == 0)
+    let rows = status.out.split(separator: "\n").filter { $0.contains("2026_12_13_") }
+    #expect(rows.count == 3)
+    #expect(rows.allSatisfy { $0.contains("Yes") && $0.hasSuffix("| 1     |") }, "\(status.out)")
+
+    // 3. A second migrate does nothing.
+    let second = await run(app, ["migrate"])
+    #expect(second.code == 0)
+    #expect(second.out.trimmingCharacters(in: .whitespacesAndNewlines) == "Nothing to migrate.")
+    await app.shutdown()
+
+    // 4. A failing migration: the run stops, the failing migration rolls back, the earlier ones stay.
+    let brokenFile = folder.appendingPathComponent("broken.sqlite").path
+    let broken = try await boot(file: brokenFile, migrations: ExampleApp.migrations + [BrokenMigration(), NeverRunsMigration()])
+    let failed = await run(broken, ["migrate"])
+    #expect(failed.code == 1)
+    #expect(failed.err.contains("Migration 2026_12_13_000099_break_things failed: The flow broke this migration."), "\(failed.err)")
+    #expect(try await tables(broken) == ["migrations", "teams", "users", "posts"], "The broken table must be rolled back.")
+    let afterFailure = await run(broken, ["migrate:status"])
+    let lines = afterFailure.out.split(separator: "\n").filter { $0.contains("2026_12_13_") }
+    #expect(lines.count == 5)
+    #expect(lines.filter { $0.contains("Yes") }.count == 3, "\(afterFailure.out)")
+    #expect(lines.filter { $0.contains("Pending") }.count == 2, "\(afterFailure.out)")
+    // The same failure comes again: nothing was recorded for the failing migration.
+    #expect(await run(broken, ["migrate"]).code == 1)
+    await broken.shutdown()
+}
+
+/// The steps of the CRUD flow. They run on SQLite and, when DATABASE_TEST_URL is set, on Postgres.
+private func runCrudFlow(_ test: TestApp) async throws {
+    let db = test.db
+
+    // 1. User.create gives an id and timestamps.
+    let created = try await User.create(db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
+    let id = try #require(created.id)
+    let createdAt = try #require(created.createdAt)
+    #expect(created.updatedAt == createdAt)
+    #expect(createdAt == test.clock.now())
+
+    // 2. Find it, change it and save it: updated_at changes, created_at does not.
+    var found = try #require(try await User.find(db, id))
+    #expect(found.name == "Ada Lovelace")
+    test.clock.advance(by: 3600)
+    found.name = "Ada King"
+    try await found.save(db)
+    let reloaded = try #require(try await User.find(db, id))
+    #expect(reloaded.name == "Ada King")
+    #expect(abs(try #require(reloaded.createdAt).timeIntervalSince(createdAt)) < 1)
+    #expect(try #require(reloaded.updatedAt).timeIntervalSince(createdAt) > 3599)
+
+    // 3. The query builder and pagination (Laravel JSON). 11 more users make 12 users and 2 pages.
+    for number in 2...12 {
+        _ = try await User.create(db, User(name: "User \(number)", email: "user\(number)@example.org", passwordHash: "-"))
+    }
+    let others = try await User.query(db).where("email", "like", "%@example.org").orderBy("name", .desc).get(User.self)
+    #expect(others.count == 11)
+    #expect(others.first?.name == "User 9")
+    #expect(try await User.query(db).where("id", ">", 10).count() == 2)
+    let second = await test.getJSON("/api/users?page=2")
+    _ = try second.assertStatus(.ok)
+        .assertJSON("current_page", 2)
+        .assertJSON("per_page", 10)
+        .assertJSON("total", 12)
+        .assertJSON("last_page", 2)
+        .assertJSON("from", 11)
+        .assertJSON("to", 12)
+        .assertJSON("data.0.name", "User 11")
+        .assertJSON("data.1.name", "User 12")
+    #expect(second.text.contains("password") == false, "The API must not show the password hash.")
+    _ = try await test.getJSON("/api/users").assertJSON("current_page", 1).assertJSON("data.0.name", "Ada King")
+
+    // 4. Delete one: find gives nil, findOrFail gives 404.
+    try await reloaded.delete(db)
+    #expect(try await User.find(db, id) == nil)
+    do {
+        _ = try await User.findOrFail(db, id)
+        Issue.record("findOrFail did not throw.")
+    } catch let error as HTTPError {
+        #expect(error.status == .notFound)
+        #expect(error.message == "No query results for model User \(id).")
+    }
+    _ = try await test.getJSON("/api/users/\(id)").assertStatus(.notFound)
+        .assertJSON("message", .string("No query results for model User \(id)."))
+    try await test.assertDatabaseCount("users", 11)
+}
 
 /// Flow: A handler creates, reads, updates, lists and deletes models
 ///
@@ -681,8 +945,33 @@ func flowMigrate() async throws {}
 /// 2. find it, change it and save it; updated_at changes
 /// 3. list users with the query builder and pagination (Laravel JSON)
 /// 4. delete one; findOrFail for its id gives 404
-@Test("flow: A handler creates, reads, updates, lists and deletes models", .disabled("todo"))
-func flowCrudModels() async throws {}
+@Test("flow: A handler creates, reads, updates, lists and deletes models")
+func flowCrudModels() async throws {
+    let test = try await bootExample()
+    try await runCrudFlow(test)
+    await test.shutdown()
+}
+
+/// The same flow on Postgres. Set DATABASE_TEST_URL, for example
+/// postgres://postgres:secret@127.0.0.1:55433/laraswift.
+@Test(
+    "flow: models CRUD on Postgres",
+    .enabled(if: ProcessInfo.processInfo.environment["DATABASE_TEST_URL"] != nil)
+)
+func flowCrudModelsPostgres() async throws {
+    let url = try #require(ProcessInfo.processInfo.environment["DATABASE_TEST_URL"])
+    let test = try await bootExample(environment: ["DATABASE_URL": url])
+    // A Postgres database keeps its tables between runs: start from an empty schema.
+    let captured = capturedOutput()
+    #expect(await test.app.runCommand(["migrate:fresh", "--force"], output: captured.output) == 0, "\(captured.errors.text)")
+    do {
+        try await runCrudFlow(test)
+    } catch {
+        await test.shutdown()
+        throw error
+    }
+    await test.shutdown()
+}
 
 /// Flow: Writes in a transaction commit together or not at all
 ///
@@ -691,8 +980,84 @@ func flowCrudModels() async throws {}
 /// 1. a handler runs two writes in db.transaction and the second throws: neither row is stored
 /// 2. a nested transaction that throws rolls back only its savepoint
 /// 3. an afterCommit callback runs only after the outer commit
-@Test("flow: Writes in a transaction commit together or not at all", .disabled("todo"))
-func flowTransaction() async throws {}
+@Test("flow: Writes in a transaction commit together or not at all")
+func flowTransaction() async throws {
+    let test = try await bootExample { registrar in
+        registrar.routes { router in
+            // Two writes in one transaction. The second email is taken, so the second write throws.
+            router.get("/tx/pair") { request in
+                do {
+                    try await request.db.transaction { tx in
+                        _ = try await User.create(tx, User(name: "First", email: "pair@example.com", passwordHash: "-"))
+                        _ = try await User.create(tx, User(name: "Second", email: "pair@example.com", passwordHash: "-"))
+                    }
+                    return Response.text("stored")
+                } catch let error as DatabaseError {
+                    return Response.text("rolled back: \(error.kind)").withStatus(HTTPResponse.Status(code: 409))
+                }
+            }
+        }
+    }
+    let db = test.db
+
+    // 1. The second write throws: neither row is stored.
+    let pair = await test.get("/tx/pair")
+    _ = try pair.assertStatus(HTTPResponse.Status(code: 409)).assertSee("rolled back: constraint")
+    try await test.assertDatabaseCount("users", 0)
+    try await test.assertDatabaseMissing("users", ["email": "pair@example.com"])
+    // Without a failure both writes commit together.
+    try await db.transaction { tx in
+        #expect(tx.inTransaction)
+        _ = try await User.create(tx, User(name: "First", email: "one@example.com", passwordHash: "-"))
+        _ = try await User.create(tx, User(name: "Second", email: "two@example.com", passwordHash: "-"))
+    }
+    try await test.assertDatabaseCount("users", 2)
+    #expect(db.inTransaction == false)
+
+    // 2. A nested transaction that throws rolls back only its savepoint.
+    try await db.transaction { tx in
+        _ = try await User.create(tx, User(name: "Outer A", email: "outer-a@example.com", passwordHash: "-"))
+        do {
+            try await tx.transaction { inner in
+                _ = try await User.create(inner, User(name: "Inner", email: "inner@example.com", passwordHash: "-"))
+                throw PlannedFailure()
+            }
+            Issue.record("The nested transaction did not throw.")
+        } catch is PlannedFailure {}
+        _ = try await User.create(tx, User(name: "Outer B", email: "outer-b@example.com", passwordHash: "-"))
+    }
+    try await test.assertDatabaseHas("users", ["email": "outer-a@example.com"])
+    try await test.assertDatabaseHas("users", ["email": "outer-b@example.com"])
+    try await test.assertDatabaseMissing("users", ["email": "inner@example.com"])
+    try await test.assertDatabaseCount("users", 4)
+
+    // 3. afterCommit runs only after the outer commit, also when a nested transaction registered it.
+    let events = Lines()
+    try await db.transaction { tx in
+        await tx.afterCommit { events.append("after commit (outer)") }
+        try await tx.transaction { inner in
+            await inner.afterCommit { events.append("after commit (nested)") }
+            _ = try await User.create(inner, User(name: "Nested", email: "nested@example.com", passwordHash: "-"))
+        }
+        events.append("body done")
+        #expect(events.all == ["body done"], "No callback may run before the commit.")
+    }
+    #expect(events.all == ["body done", "after commit (outer)", "after commit (nested)"])
+
+    // A rolled back transaction never runs its callbacks.
+    let skipped = Lines()
+    do {
+        try await db.transaction { tx in
+            await tx.afterCommit { skipped.append("must not run") }
+            _ = try await User.create(tx, User(name: "Lost", email: "lost@example.com", passwordHash: "-"))
+            throw PlannedFailure()
+        }
+        Issue.record("The transaction did not throw.")
+    } catch is PlannedFailure {}
+    #expect(skipped.all.isEmpty)
+    try await test.assertDatabaseMissing("users", ["email": "lost@example.com"])
+    await test.shutdown()
+}
 
 /// Flow: Form validation checks the database
 ///
@@ -701,8 +1066,53 @@ func flowTransaction() async throws {}
 /// 1. a form post with an email that exists fails unique and redirects back with the error
 /// 2. a post with an unknown team_id fails exists
 /// 3. a JSON client gets 422 with the same messages
-@Test("flow: Form validation checks the database", .disabled("todo"))
-func flowDatabaseValidation() async throws {}
+@Test("flow: Form validation checks the database")
+func flowDatabaseValidation() async throws {
+    let test = try await bootExample()
+    let team = try await Team.create(test.db, Team(name: "Analysts"))
+    let teamId = try #require(team.id)
+    _ = try await User.create(test.db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
+    let taken = "The email has already been taken."
+    let unknownTeam = "The selected team id is invalid."
+
+    // 1. A taken email: redirect back with the error and the old input.
+    _ = try await test.get("/users/create").assertStatus(.ok)
+    let duplicate = await test.post("/users", form: newUserForm(name: "Ada Two", email: "ada@example.com"))
+    _ = try duplicate.assertRedirect(to: "/users/create").assertValidationErrors(["email"])
+    let again = await test.followRedirect(duplicate)
+    _ = try again.assertStatus(.ok).assertSee(taken)
+    #expect(again.text.contains(#"value="ada@example.com""#))
+    try await test.assertDatabaseCount("users", 1)
+
+    // 2. An unknown team_id fails exists. The team id is not a sentence about a missing page.
+    _ = try await test.get("/users/create").assertStatus(.ok)
+    let wrongTeam = await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "999"))
+    _ = try wrongTeam.assertRedirect(to: "/users/create").assertValidationErrors(["team_id"])
+    _ = try await test.followRedirect(wrongTeam).assertSee(unknownTeam)
+    try await test.assertDatabaseMissing("users", ["email": "grace@example.com"])
+    // An empty team id is allowed (nullable) and a known team passes.
+    _ = try await test.get("/users/create").assertStatus(.ok)
+    _ = try await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "")).assertRedirect(to: "/users")
+    try await test.assertDatabaseHas("users", ["email": "grace@example.com", "team_id": nil])
+    _ = try await test.get("/users/create").assertStatus(.ok)
+    _ = try await test.post("/users", form: newUserForm(name: "Linus", email: "linus@example.com", teamId: String(teamId))).assertRedirect(to: "/users")
+    try await test.assertDatabaseHas("users", ["email": "linus@example.com", "team_id": teamId])
+
+    // 3. A JSON client gets 422 with the same messages.
+    let both = await test.json(.post, "/api/users", [
+        "name": "Ada Three", "email": "ada@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": 999,
+    ])
+    _ = try both.assertStatus(.unprocessableContent)
+        .assertValidationErrors(["email", "team_id"])
+        .assertJSON("errors.email.0", .string(taken))
+        .assertJSON("errors.team_id.0", .string(unknownTeam))
+    let ok = await test.json(.post, "/api/users", [
+        "name": "Ken", "email": "ken@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": .int(teamId),
+    ])
+    _ = try ok.assertStatus(.created).assertJSON("data.team_id", .int(teamId))
+    try await test.assertDatabaseCount("users", 4)
+    await test.shutdown()
+}
 
 /// Flow: Pages show related models without hidden queries
 ///
@@ -710,8 +1120,71 @@ func flowDatabaseValidation() async throws {}
 ///
 /// 1. the users page lists each user with their posts, loaded in two queries
 /// 2. a post page shows its author (belongsTo)
-@Test("flow: Pages show related models without hidden queries", .disabled("todo"))
-func flowRelationships() async throws {}
+@Test("flow: Pages show related models without hidden queries")
+func flowRelationships() async throws {
+    // The test database is a counting driver over SQLite in memory. The override replaces the Database
+    // service, which the migrations, the models and the handlers all use. Each SQL text goes into `statements`.
+    // This counts the real queries, so a hidden query for each user would show up as an extra statement.
+    let statements = Lines()
+    let driver = CountingDriver(inner: try SQLiteDriver(url: "sqlite::memory:"), statements: statements)
+    let runner = Task { try await driver.run() }
+    let test = try await bootExample { registrar in
+        registrar.service(Database.self) { context in
+            Database(driver: driver, clock: context.services.require((any WallClock).self))
+        }
+    }
+    let db = test.db
+
+    // Three users: two posts, one post and none.
+    let ada = try await User.create(db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
+    let grace = try await User.create(db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
+    _ = try await User.create(db, User(name: "Linus Torvalds", email: "linus@example.com", passwordHash: "-"))
+    let notes = try await Post.create(db, Post(userId: try #require(ada.id), title: "Notes on the Engine", body: "Bernoulli numbers."))
+    _ = try await Post.create(db, Post(userId: try #require(ada.id), title: "Poetical Science", body: "Flights of fancy."))
+    _ = try await Post.create(db, Post(userId: try #require(grace.id), title: "The first bug", body: "A moth in a relay."))
+
+    // 1. The users page: each user with their posts.
+    statements.reset()
+    let page = await test.get("/users")
+    _ = try page.assertStatus(.ok).assertViewIs("users.index")
+        .assertViewHas("users.0.name", "Ada Lovelace")
+        .assertViewHas("users.0.posts.0.title", "Notes on the Engine")
+        .assertViewHas("users.0.posts.1.title", "Poetical Science")
+        .assertViewHas("users.1.posts.0.title", "The first bug")
+        .assertViewHas("users.2.posts", [])
+        .assertSee("Notes on the Engine")
+        .assertSee("The first bug")
+    // Three statements: the page count, the page of users, and ONE query for the posts of all users.
+    // The relation query is "WHERE user_id IN (...)". A query for each user would give 3 post queries here.
+    let postQueries = statements.all.filter { $0.contains(#"FROM "posts""#) }
+    #expect(postQueries.count == 1, "\(statements.all)")
+    #expect(postQueries.first?.contains(#""user_id" IN (?, ?, ?)"#) == true, "\(postQueries)")
+    #expect(statements.all.count == 3, "\(statements.all)")
+
+    // The number of statements does not grow with the number of users: 10 more users, still 3 statements.
+    for number in 1...7 {
+        let user = try await User.create(db, User(name: "User \(number)", email: "user\(number)@example.org", passwordHash: "-"))
+        _ = try await Post.create(db, Post(userId: try #require(user.id), title: "Post \(number)", body: "-"))
+    }
+    statements.reset()
+    _ = try await test.get("/users").assertStatus(.ok).assertViewHas("users.9.posts.0.title", "Post 7")
+    #expect(statements.all.filter { $0.contains(#"FROM "posts""#) }.count == 1, "\(statements.all)")
+    #expect(statements.all.count == 3, "\(statements.all)")
+
+    // 2. The post page shows its author: the post, then the author (two statements, nothing else).
+    statements.reset()
+    let postPage = await test.get("/posts/\(try #require(notes.id))")
+    _ = try postPage.assertStatus(.ok).assertViewIs("posts.show")
+        .assertSee("Notes on the Engine")
+        .assertSee("By Ada Lovelace")
+        .assertViewHas("author.email", "ada@example.com")
+    #expect(statements.all.count == 2, "\(statements.all)")
+    #expect(statements.all.last?.contains(#"FROM "users""#) == true, "\(statements.all)")
+    _ = try await test.get("/posts/999").assertStatus(.notFound)
+
+    await test.shutdown()
+    runner.cancel()
+}
 
 /// Flow: A feature test uses a fresh database
 ///
@@ -720,8 +1193,41 @@ func flowRelationships() async throws {}
 /// 1. TestApp boots the app with SQLite in memory and the migrations run
 /// 2. the test posts a form
 /// 3. assertDatabaseHas finds the row; a second TestApp has an empty database
-@Test("flow: A feature test uses a fresh database", .disabled("todo"))
-func flowDatabaseFeatureTest() async throws {}
+@Test("flow: A feature test uses a fresh database")
+func flowDatabaseFeatureTest() async throws {
+    // 1. The migrations ran at boot: the tables exist and are empty.
+    let test = try await bootExample()
+    try await test.assertDatabaseCount("users", 0)
+    try await test.assertDatabaseCount("posts", 0)
+    let applied = try await test.db.rows("SELECT migration FROM migrations ORDER BY migration", [])
+    #expect(applied.count == ExampleApp.migrations.count)
+
+    // 2. The test posts a form.
+    _ = try await test.get("/users/create").assertStatus(.ok)
+    let response = await test.post("/users", form: newUserForm(name: "Ada Lovelace", email: "ada@example.com"))
+    _ = try response.assertRedirect(to: "/users")
+
+    // 3. assertDatabaseHas finds the row, and only the right values match.
+    try await test.assertDatabaseHas("users", ["email": "ada@example.com", "name": "Ada Lovelace"])
+    try await test.assertDatabaseHas("users", ["email": "ada@example.com", "team_id": nil])
+    try await test.assertDatabaseMissing("users", ["email": "nobody@example.com"])
+    try await test.assertDatabaseMissing("users", ["password_hash": "analytical"])
+    try await test.assertDatabaseCount("users", 1)
+    await #expect(throws: TestFailure.self) {
+        try await test.assertDatabaseHas("users", ["email": "nobody@example.com"])
+    }
+    await #expect(throws: TestFailure.self) {
+        try await test.assertDatabaseCount("users", 2)
+    }
+
+    // A second TestApp has its own empty database.
+    let other = try await bootExample()
+    try await other.assertDatabaseCount("users", 0)
+    try await other.assertDatabaseMissing("users", ["email": "ada@example.com"])
+    try await test.assertDatabaseCount("users", 1)
+    await test.shutdown()
+    await other.shutdown()
+}
 
 /// Flow: Boot reports database problems together with the other problems
 ///
@@ -729,5 +1235,41 @@ func flowDatabaseFeatureTest() async throws {}
 ///
 /// 1. boot with DATABASE_URL=mysql://x and a duplicate route name: one BootError lists both
 /// 2. boot with a Postgres URL that does not answer: the database check reports it
-@Test("flow: Boot reports database problems together with the other problems", .disabled("todo"))
-func flowBootBadDatabase() async throws {}
+@Test("flow: Boot reports database problems together with the other problems")
+func flowBootBadDatabase() async throws {
+    // 1. An unsupported URL and a second route named "home": one BootError with both problems.
+    let options = Options(
+        app: ExampleWithDuplicateRoute(),
+        packages: [DatabasePackage(migrations: ExampleApp.migrations)],
+        viewEngine: leafViewEngine()
+    )
+    var issues: [String] = []
+    do {
+        _ = try await TestApp.boot(options, environment: ["DATABASE_URL": "mysql://x"], override: { _ in })
+        Issue.record("The boot did not fail.")
+    } catch {
+        issues = error.issues
+    }
+    #expect(issues.count == 2, "\(issues)")
+    #expect(issues.contains { $0.contains("DATABASE_URL must start with postgres://, postgresql:// or sqlite:.") }, "\(issues)")
+    #expect(issues.contains { $0.contains("home") }, "\(issues)")
+
+    // 2. A Postgres server that does not answer (port 1 is closed): the check reports it. The check waits 5 seconds at most.
+    // The whole boot takes about 10 seconds: after the failed boot, the pool stops only when its own connect timeout (10 s) ends.
+    let started = ContinuousClock.now
+    var unreachable: [String] = []
+    do {
+        _ = try await TestApp.boot(
+            exampleOptions(),
+            environment: ["DATABASE_URL": "postgres://u:p@127.0.0.1:1/db"],
+            override: { _ in }
+        )
+        Issue.record("The boot did not fail.")
+    } catch {
+        unreachable = error.issues
+    }
+    let elapsed = ContinuousClock.now - started
+    #expect(unreachable.count == 1, "\(unreachable)")
+    #expect(unreachable.first?.contains("Database: cannot connect") == true, "\(unreachable)")
+    #expect(elapsed < .seconds(20), "The boot took \(elapsed).")
+}
