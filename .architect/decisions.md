@@ -185,3 +185,7 @@ Decision: contract reopened for change (af reopen); details follow when it is ap
 Modules: schema
 Context: Review round 1 of iteration 2a (REVIEW.md, R-001 to R-021): behaviors and members for the confirmed fixes.
 Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-015 · 2026-12-13 · Iteration 2b shape
+Modules: (iteration 2b)
+Decision (user, 2026-12-13): authorization uses typed ability functions (no gates or policies); 2b has the session guard only, with a Guard protocol for app-made guards (API tokens later); the cache has a memory store and a database store (redis in iteration 3); a session fingerprint (HMAC of the password hash) logs out other sessions after a password change.
