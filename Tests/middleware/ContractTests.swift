@@ -2,22 +2,23 @@
 
 import LaraswiftConfig
 import LaraswiftHttp
-import Synchronization
+import Foundation
 import Testing
 @testable import LaraswiftMiddleware
 
 // MARK: - Helpers
 
 /// Records the request that reaches `next`.
-final class Recorder: Sendable {
-    private let stored = Mutex<Request?>(nil)
+final class Recorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Request?
 
-    var request: Request? { stored.withLock { $0 } }
+    var request: Request? { lock.withLock { stored } }
     var called: Bool { request != nil }
 
     func next(_ response: Response = .text("ok")) -> Next {
         { [self] request in
-            stored.withLock { $0 = request }
+            lock.withLock { stored = request }
             return response
         }
     }
