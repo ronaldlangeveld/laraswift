@@ -4,6 +4,7 @@ import LaraswiftClock
 import LaraswiftDatabase
 import LaraswiftHttp
 import LaraswiftKernel
+import LaraswiftQuery
 import LaraswiftSession
 import LaraswiftSql
 import LaraswiftViews
@@ -32,6 +33,8 @@ public final class TestApp: @unchecked Sendable {
             "APP_DEBUG": "true",
             "APP_KEY": newAppKey(),
             "SESSION_DRIVER": "memory",
+            "DATABASE_URL": "sqlite::memory:",
+            "DB_MIGRATE": "auto",
         ]
         values.merge(options.environment ?? [:]) { _, new in new }
         values.merge(environment) { _, new in new }
@@ -475,32 +478,100 @@ private func describe(_ value: JSONValue) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-// MARK: Database (stubs: another agent implements them)
+// MARK: Database
+
+private let noDatabaseMessage = "The test app has no database. Add DatabasePackage to Options.packages."
 
 extension TestApp {
 
     /// The database of the test app.
     public var db: Database {
-        fatalError("NOT_IMPLEMENTED: test-harness.testDB")
+        guard let database = booted.services.get(Database.self) else {
+            fatalError(noDatabaseMessage)
+        }
+        return database
     }
 
     /// Asserts that a row has these values.
     public func assertDatabaseHas(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure) {
-        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseHas")
+        let database = try requireDatabase()
+        let matches = try await countRows(database, table, values)
+        guard matches > 0 else {
+            let total = try await countRows(database, table, [:])
+            throw TestFailure(description: "Failed asserting that table \"\(table)\" has a row with \(describeValues(values)). The table has \(total) \(total == 1 ? "row" : "rows").")
+        }
     }
 
     /// Asserts that no row has these values.
     public func assertDatabaseMissing(_ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure) {
-        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseMissing")
+        let database = try requireDatabase()
+        let matches = try await countRows(database, table, values)
+        guard matches == 0 else {
+            throw TestFailure(description: "Failed asserting that table \"\(table)\" has no row with \(describeValues(values)). It has \(matches) matching \(matches == 1 ? "row" : "rows").")
+        }
     }
 
     /// Asserts the row count of a table.
     public func assertDatabaseCount(_ table: String, _ count: Int) async throws(TestFailure) {
-        fatalError("NOT_IMPLEMENTED: test-harness.assertDatabaseCount")
+        let database = try requireDatabase()
+        let actual = try await countRows(database, table, [:])
+        guard actual == count else {
+            throw TestFailure(description: "Failed asserting that table \"\(table)\" has \(count) \(count == 1 ? "row" : "rows"). It has \(actual).")
+        }
     }
 
     /// Stops the app background tasks.
     public func shutdown() async {
-        fatalError("NOT_IMPLEMENTED: test-harness.testShutdown")
+        await booted.shutdown()
+    }
+
+    // MARK: Helpers
+
+    private func requireDatabase() throws(TestFailure) -> Database {
+        guard let database = booted.services.get(Database.self) else {
+            throw TestFailure(description: noDatabaseMessage)
+        }
+        return database
+    }
+
+    /// Counts the rows of a table that match every value. A nil value matches NULL.
+    private func countRows(_ database: Database, _ table: String, _ values: [String: (any SQLConvertible)?]) async throws(TestFailure) -> Int {
+        var query = database.table(table)
+        for column in values.keys.sorted() {
+            if let value = values[column] ?? nil {
+                query = query.where(column, value)
+            } else {
+                query = query.whereNull(column)
+            }
+        }
+        do {
+            return try await query.count()
+        } catch {
+            throw TestFailure(description: "The database check on table \"\(table)\" failed: \(error)")
+        }
+    }
+}
+
+/// The values in a stable order for failure messages, for example {email: "ada@example.com", name: NULL}.
+private func describeValues(_ values: [String: (any SQLConvertible)?]) -> String {
+    let parts = values.keys.sorted().map { column -> String in
+        let value = values[column] ?? nil
+        return "\(column): \(value.map { describe($0.sqlValue) } ?? "NULL")"
+    }
+    return "{" + parts.joined(separator: ", ") + "}"
+}
+
+private func describe(_ value: SQLValue) -> String {
+    switch value {
+    case .null: return "NULL"
+    case .int(let number): return "\(number)"
+    case .double(let number): return "\(number)"
+    case .string(let text): return "\"\(text)\""
+    case .bool(let flag): return flag ? "true" : "false"
+    case .date(let date): return ISO8601DateFormatter().string(from: date)
+    case .uuid(let id): return id.uuidString.lowercased()
+    case .decimal(let number): return "\(number)"
+    case .bytes(let bytes): return "<\(bytes.count) bytes>"
+    case .json(let text): return text
     }
 }

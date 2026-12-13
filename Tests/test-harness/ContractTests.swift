@@ -3,10 +3,12 @@
 import Foundation
 import LaraswiftClock
 import LaraswiftConfig
+import LaraswiftDatabase
 import LaraswiftEnv
 import LaraswiftHttp
 import LaraswiftKernel
 import LaraswiftRouting
+import LaraswiftSql
 import LaraswiftSession
 import LaraswiftValidation
 import LaraswiftViews
@@ -468,38 +470,227 @@ struct AssertSessionHasContract {
     }
 }
 
+// MARK: - Database
+
+/// A fake driver: records every query and answers count queries with scripted counts.
+/// `counts` has one entry for each count query, in order. The last entry repeats.
+final class CountingDriver: DatabaseDriver, @unchecked Sendable {
+    let dialect = SQLDialect.sqlite
+    private let lock = NSLock()
+    private var counts: [Int]
+    private var recorded: [(sql: String, bindings: [SQLValue])] = []
+    private var started = false
+    private var stopped = false
+
+    init(counts: [Int]) {
+        self.counts = counts
+    }
+
+    var queries: [(sql: String, bindings: [SQLValue])] { lock.withLock { recorded } }
+    var runStarted: Bool { lock.withLock { started } }
+    var runStopped: Bool { lock.withLock { stopped } }
+
+    func nextCount(_ sql: String, _ bindings: [SQLValue]) -> Int {
+        lock.withLock {
+            recorded.append((sql, bindings))
+            return counts.count > 1 ? counts.removeFirst() : (counts.first ?? 0)
+        }
+    }
+
+    func withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T {
+        try await body(CountingConnection(driver: self))
+    }
+
+    func run() async throws {
+        lock.withLock { started = true }
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        lock.withLock { stopped = true }
+    }
+}
+
+struct CountingConnection: DatabaseConnection {
+    let driver: CountingDriver
+
+    func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
+        [SQLRow(columns: ["aggregate"], values: [.int(driver.nextCount(sql, bindings))])]
+    }
+
+    func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int { 0 }
+}
+
+/// A fake driver whose queries fail.
+final class BrokenDriver: DatabaseDriver, @unchecked Sendable {
+    let dialect = SQLDialect.sqlite
+
+    func withConnection<T: Sendable>(_ body: @Sendable (any DatabaseConnection) async throws -> T) async throws -> T {
+        throw DatabaseError(kind: .connection, message: "no connection")
+    }
+
+    func run() async throws {}
+}
+
+/// An app with a Database service over a fake driver. The harness runs it like an app with DatabasePackage.
+struct DBApp: Package {
+    let name = "db-app"
+    let driver: any DatabaseDriver
+
+    func register(_ registrar: Registrar) throws {
+        let driver = driver
+        registrar.service(Database.self) { context in
+            Database(driver: driver, clock: context.services.require((any WallClock).self))
+        }
+        registrar.background("db") { _ in try await driver.run() }
+    }
+}
+
+private func bootDB(_ driver: any DatabaseDriver, environment: [String: String] = [:]) async throws -> TestApp {
+    try await TestApp.boot(Options(app: DBApp(driver: driver)), environment: environment, override: { _ in })
+}
+
+/// Runs an async assert and returns the TestFailure that it throws.
+private func failureText(_ body: () async throws(TestFailure) -> Void) async -> String? {
+    do {
+        try await body()
+        return nil
+    } catch {
+        return error.description
+    }
+}
+
 @Suite("test-harness.testDB")
 struct TestDBContract {
-    @Test("returns the Database service", .disabled("todo"))
-    func returnsTheDatabaseService() async throws {}
+    @Test("returns the Database service")
+    func returnsTheDatabaseService() async throws {
+        let driver = CountingDriver(counts: [4])
+        let test = try await bootDB(driver)
+        let service = try #require(test.app.services.get(Database.self))
+        #expect(test.db.dialect == service.dialect)
+        #expect(test.db.clock.now() == test.clock.now())
+        let value = try await test.db.scalar("SELECT 1", [])
+        #expect(value == .int(4))
+        await test.shutdown()
+    }
 
-    @Test("stops the test with a clear message when the app has no DatabasePackage", .disabled("todo"))
-    func stopsTheTestWithAClearMessageWhenTheAppHasNoDatabasepackage() async throws {}
+    @Test("adds DATABASE_URL=sqlite::memory: and DB_MIGRATE=auto to the default environment, and the caller wins")
+    func addsDatabaseDefaults() async throws {
+        let plain = try await bootDB(CountingDriver(counts: [0]))
+        let env = plain.app.services.require(Env.self)
+        #expect(env.string("DATABASE_URL") == "sqlite::memory:")
+        #expect(env.string("DB_MIGRATE") == "auto")
+        await plain.shutdown()
+
+        let custom = try await bootDB(CountingDriver(counts: [0]), environment: ["DATABASE_URL": "sqlite:/tmp/x.db", "DB_MIGRATE": "never"])
+        let customEnv = custom.app.services.require(Env.self)
+        #expect(customEnv.string("DATABASE_URL") == "sqlite:/tmp/x.db")
+        #expect(customEnv.string("DB_MIGRATE") == "never")
+        await custom.shutdown()
+    }
+
+    @Test("stops the test with a clear message when the app has no DatabasePackage")
+    func stopsTheTestWithAClearMessageWhenTheAppHasNoDatabasepackage() async throws {
+        await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            guard let test = try? await TestApp.boot(Options(app: HarnessApp()), environment: [:], override: { _ in }) else {
+                exit(0)
+            }
+            _ = test.db
+        }
+
+        // The asserts report the same text as a TestFailure.
+        let test = try await bootHarness()
+        let text = await failureText { () async throws(TestFailure) in try await test.assertDatabaseCount("users", 0) }
+        #expect(text == "The test app has no database. Add DatabasePackage to Options.packages.")
+    }
 }
 
 @Suite("test-harness.assertDatabaseHas")
 struct AssertDatabaseHasContract {
-    @Test("passes when at least one row matches every value (nil matches NULL)", .disabled("todo"))
-    func passesWhenAtLeastOneRowMatchesEveryValueNilMatchesNull() async throws {}
+    @Test("passes when at least one row matches every value (nil matches NULL)")
+    func passesWhenAtLeastOneRowMatchesEveryValueNilMatchesNull() async throws {
+        let driver = CountingDriver(counts: [2, 1])
+        let test = try await bootDB(driver)
+        try await test.assertDatabaseHas("users", ["email": "ada@example.com", "age": 36])
+        try await test.assertDatabaseHas("users", ["deleted_at": nil, "active": true])
 
-    @Test("fails with the table, the values and the row count of the table otherwise", .disabled("todo"))
-    func failsWithTheTableTheValuesAndTheRowCountOfTheTableOtherwise() async throws {}
+        let queries = driver.queries
+        #expect(queries[0].sql == "SELECT count(*) AS \"aggregate\" FROM \"users\" WHERE \"age\" = ? AND \"email\" = ?")
+        #expect(queries[0].bindings == [.int(36), .string("ada@example.com")])
+        #expect(queries[1].sql == "SELECT count(*) AS \"aggregate\" FROM \"users\" WHERE \"active\" = ? AND \"deleted_at\" IS NULL")
+        #expect(queries[1].bindings == [.int(1)])
+        await test.shutdown()
+    }
+
+    @Test("fails with the table, the values and the row count of the table otherwise")
+    func failsWithTheTableTheValuesAndTheRowCountOfTheTableOtherwise() async throws {
+        // The first count (matching rows) is 0, the second (all rows) is 3.
+        let test = try await bootDB(CountingDriver(counts: [0, 3]))
+        let text = await failureText { () async throws(TestFailure) in
+            try await test.assertDatabaseHas("users", ["email": "ghost@example.com", "deleted_at": nil])
+        }
+        #expect(text == "Failed asserting that table \"users\" has a row with {deleted_at: NULL, email: \"ghost@example.com\"}. The table has 3 rows.")
+        await test.shutdown()
+    }
+
+    @Test("wraps a database error into a TestFailure")
+    func wrapsADatabaseError() async throws {
+        let test = try await bootDB(BrokenDriver())
+        let text = try #require(await failureText { () async throws(TestFailure) in
+            try await test.assertDatabaseHas("users", ["id": 1])
+        })
+        #expect(text.hasPrefix("The database check on table \"users\" failed: "))
+        #expect(text.contains("no connection"))
+        await test.shutdown()
+    }
 }
 
 @Suite("test-harness.assertDatabaseMissing")
 struct AssertDatabaseMissingContract {
-    @Test("fails when a row matches every value", .disabled("todo"))
-    func failsWhenARowMatchesEveryValue() async throws {}
+    @Test("fails when a row matches every value")
+    func failsWhenARowMatchesEveryValue() async throws {
+        let driver = CountingDriver(counts: [0, 2])
+        let test = try await bootDB(driver)
+        try await test.assertDatabaseMissing("users", ["email": "ghost@example.com"])
+
+        let text = await failureText { () async throws(TestFailure) in
+            try await test.assertDatabaseMissing("users", ["email": "ada@example.com", "name": nil])
+        }
+        #expect(text == "Failed asserting that table \"users\" has no row with {email: \"ada@example.com\", name: NULL}. It has 2 matching rows.")
+        #expect(driver.queries[1].sql.hasSuffix("WHERE \"email\" = ? AND \"name\" IS NULL"))
+        await test.shutdown()
+    }
 }
 
 @Suite("test-harness.assertDatabaseCount")
 struct AssertDatabaseCountContract {
-    @Test("fails with the expected and the real count", .disabled("todo"))
-    func failsWithTheExpectedAndTheRealCount() async throws {}
+    @Test("fails with the expected and the real count")
+    func failsWithTheExpectedAndTheRealCount() async throws {
+        let driver = CountingDriver(counts: [3])
+        let test = try await bootDB(driver)
+        try await test.assertDatabaseCount("posts", 3)
+        #expect(driver.queries.last?.sql == "SELECT count(*) AS \"aggregate\" FROM \"posts\"")
+
+        let text = await failureText { () async throws(TestFailure) in try await test.assertDatabaseCount("posts", 1) }
+        #expect(text == "Failed asserting that table \"posts\" has 1 row. It has 3.")
+        let many = await failureText { () async throws(TestFailure) in try await test.assertDatabaseCount("posts", 5) }
+        #expect(many == "Failed asserting that table \"posts\" has 5 rows. It has 3.")
+        await test.shutdown()
+    }
 }
 
 @Suite("test-harness.testShutdown")
 struct TestShutdownContract {
-    @Test("calls app.shutdown()", .disabled("todo"))
-    func callsAppShutdown() async throws {}
+    @Test("calls app.shutdown()")
+    func callsAppShutdown() async throws {
+        let driver = CountingDriver(counts: [0])
+        let test = try await bootDB(driver)
+        for _ in 0..<100 where !driver.runStarted {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(driver.runStarted)
+        #expect(!driver.runStopped)
+        await test.shutdown()
+        // shutdown waits for the background tasks, so the driver has stopped.
+        #expect(driver.runStopped)
+    }
 }

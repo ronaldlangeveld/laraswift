@@ -129,3 +129,8 @@ Decision: contract reopened for change (af reopen); details follow when it is ap
 Modules: test-harness
 Context: SQLite in memory by default, TestApp.db and the database asserts for the database feature tests (D-013).
 Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-017 · 2026-12-13 · Reopen database-package
+Modules: database-package
+Context: Contract change request from implementation: Database.init needs any WallClock (clock) and PostgresDriver.init needs a Logger (swift-log). Add clock to dependsOn and swift-log to packages. The API does not change.
+Decision: contract reopened for change (af reopen); details follow when it is approved again

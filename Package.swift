@@ -64,7 +64,7 @@ let package = Package(
         ),
         .target(
             name: "LaraswiftDatabasePackage",
-            dependencies: ["LaraswiftKernel", "LaraswiftDatabase", "LaraswiftPostgresDriver", "LaraswiftSqliteDriver", "LaraswiftMigrations", "LaraswiftConsole", "LaraswiftHttp", "LaraswiftEnv", "LaraswiftConfig"],
+            dependencies: ["LaraswiftKernel", "LaraswiftDatabase", "LaraswiftPostgresDriver", "LaraswiftSqliteDriver", "LaraswiftMigrations", "LaraswiftConsole", "LaraswiftHttp", "LaraswiftEnv", "LaraswiftConfig", "LaraswiftClock", .product(name: "Logging", package: "swift-log")],
             path: "Sources/database-package"
         ),
         .testTarget(

@@ -5139,7 +5139,8 @@
         "console",
         "http",
         "env",
-        "config"
+        "config",
+        "clock"
       ],
       "notes": "Uses only the public Registrar hooks, as plug-in packages do. The kernel has no database code (D-013).",
       "types": [
@@ -5194,7 +5195,10 @@
         "migrate:fresh returns 1 with \"Refused: APP_ENV is production. Use --force.\" when APP_ENV is production and --force is not given; otherwise it prints \"Dropped all tables.\" and the migrated names."
       ],
       "approvedAt": "2026-12-13",
-      "approvedHash": "0797d1e5bce6"
+      "approvedHash": "782eaca6ca7a",
+      "packages": [
+        "github.com/apple/swift-log"
+      ]
     }
   ],
   "libraries": [

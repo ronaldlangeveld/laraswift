@@ -7,6 +7,7 @@
 // Invariant: migrate:status prints a table with the columns Migration, Ran? (Yes or Pending) and Batch.
 // Invariant: migrate:fresh returns 1 with "Refused: APP_ENV is production. Use --force." when APP_ENV is production and --force is not given; otherwise it prints "Dropped all tables." and the migrated names.
 
+import LaraswiftClock
 import LaraswiftConfig
 import LaraswiftConsole
 import LaraswiftDatabase
@@ -16,6 +17,7 @@ import LaraswiftKernel
 import LaraswiftMigrations
 import LaraswiftPostgresDriver
 import LaraswiftSqliteDriver
+import Logging
 
 /// Adds the database to an app.
 // DatabasePackage: opaque struct, defined in Implementation.swift. The checks below keep its API as specified.
