@@ -29,8 +29,9 @@ private func withFixDriver<T: Sendable>(url: String? = nil, _ body: (PostgresDri
     return result
 }
 
+/// The whole microseconds since 1970-01-01 of a date, rounded once from its stored reference-date seconds.
 private func microseconds(_ date: Date) -> Int64 {
-    Int64((date.timeIntervalSince1970 * 1_000_000).rounded())
+    (TimestampMicros(date)?.microseconds ?? 0) + 946_684_800_000_000
 }
 
 // MARK: R-002
@@ -46,9 +47,8 @@ struct UntypedStringFix {
         #expect(UntypedText.psqlFormat == .text)
     }
 
-    @Test("the server infers the type: \"1\" against bigint, a string against text, empty and Unicode strings")
+    @Test("the server infers the type: \"1\" against bigint, a string against text, empty and Unicode strings", .enabled(if: fixURL != nil))
     func serverInfersTheType() async throws {
-        try #require(fixURL != nil)
         try await withFixDriver { driver in
             try await driver.withConnection { connection in
                 let one = try await connection.query("SELECT 1 AS one WHERE $1 = 1::bigint", [.string("1")])
@@ -88,12 +88,12 @@ struct DateMicrosecondsFix {
     @Test("a date is bound as whole microseconds since 2000-01-01, rounded")
     func dateBindingIsRounded() throws {
         var expected = PostgresBindings()
-        expected.append(TimestampMicros(Date(timeIntervalSince1970: 946_684_800 + 1.000_000_4))!)
+        expected.append(TimestampMicros(Date(timeIntervalSinceReferenceDate: -31_622_398.999_999_6))!)
         // 1_000_000 microseconds after the epoch, in the format PostgresNIO would write for the same value.
-        #expect(TimestampMicros(Date(timeIntervalSince1970: 946_684_800 + 1.000_000_4))?.microseconds == 1_000_000)
-        #expect(TimestampMicros(Date(timeIntervalSince1970: 946_684_800 + 1.000_000_6))?.microseconds == 1_000_001)
-        #expect(TimestampMicros(Date(timeIntervalSince1970: 946_684_800 - 0.000_001))?.microseconds == -1)
-        #expect(try PostgresMapping.bindings([.date(Date(timeIntervalSince1970: 946_684_800 + 1.000_000_4))]) == expected)
+        #expect(TimestampMicros(Date(timeIntervalSinceReferenceDate: -31_622_398.999_999_6))?.microseconds == 1_000_000)
+        #expect(TimestampMicros(Date(timeIntervalSinceReferenceDate: -31_622_398.999_999_4))?.microseconds == 1_000_001)
+        #expect(TimestampMicros(Date(timeIntervalSinceReferenceDate: -31_622_400.000_001))?.microseconds == -1)
+        #expect(try PostgresMapping.bindings([.date(Date(timeIntervalSinceReferenceDate: -31_622_398.999_999_6))]) == expected)
     }
 
     @Test("a date that is NaN or out of range throws SQLError.encoding")
@@ -103,9 +103,8 @@ struct DateMicrosecondsFix {
         }
     }
 
-    @Test("a date keeps its microsecond through Postgres: 308 dates, 300 of them random")
+    @Test("a date keeps its microsecond through Postgres: 308 dates, 300 of them random", .enabled(if: fixURL != nil))
     func dateRoundTrip() async throws {
-        try #require(fixURL != nil)
         var samples: [Int64] = [
                 1, 999_999, 1_700_000_000_000_001, 1_700_000_000_123_457, -1, -999_999,
             -1_000_000_000_000_001, 946_684_800_000_001,
@@ -156,9 +155,8 @@ struct NanDecimalFix {
         #expect(throws: Never.self) { _ = try PostgresMapping.bindings([.decimal(Decimal(string: "-12.50")!), .decimal(0)]) }
     }
 
-    @Test("a NaN decimal on a real connection throws, and the connection is still usable")
+    @Test("a NaN decimal on a real connection throws, and the connection is still usable", .enabled(if: fixURL != nil))
     func nanOnConnection() async throws {
-        try #require(fixURL != nil)
         try await withFixDriver { driver in
             try await driver.withConnection { connection in
                 await #expect(throws: SQLError.self) {
@@ -190,9 +188,8 @@ struct IPv6Fix {
         #expect(throws: DatabaseError.self) { _ = try PostgresURL.parse("postgres://u@[]/db") }
     }
 
-    @Test("a connection over an IPv6 literal works (needs DATABASE_TEST_URL_IPV6 with a [::1] host)")
+    @Test("a connection over an IPv6 literal works (needs DATABASE_TEST_URL_IPV6 with a [::1] host)", .enabled(if: ipv6URL != nil))
     func connectOverIPv6() async throws {
-        try #require(ipv6URL != nil)
         try await withFixDriver(url: ipv6URL) { driver in
             let rows = try await driver.withConnection { try await $0.query("SELECT 1 AS one", []) }
             #expect(rows.first?.value("one") == .int(1))

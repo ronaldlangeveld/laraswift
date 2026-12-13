@@ -748,7 +748,7 @@ struct CancellationReviewFixes {
                     _ = try await inner.execute("kept", [])
                     cancelCurrentTask()
                 }
-                try await tx.transaction { inner -> Int in
+                _ = try await tx.transaction { inner -> Int in
                     try Task.checkCancellation()
                     return 1
                 }

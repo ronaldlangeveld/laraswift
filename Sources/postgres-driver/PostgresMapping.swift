@@ -68,16 +68,22 @@ struct TimestampMicros: PostgresNonThrowingEncodable {
     static var psqlType: PostgresDataType { .timestamptz }
     static var psqlFormat: PostgresFormat { .binary }
 
-    /// 2000-01-01 as seconds since 1970-01-01.
-    static let postgresEpoch: Double = 946_684_800
+    /// 2000-01-01 (the Postgres epoch) to 2001-01-01 (the Foundation reference date), in microseconds.
+    static let referenceOffset: Int64 = 31_622_400_000_000
 
     let microseconds: Int64
 
     /// The microseconds of a date, rounded to the nearest one, or nil when the date is not finite or out of range.
     init?(_ date: Date) {
-        let value = ((date.timeIntervalSince1970 - Self.postgresEpoch) * 1_000_000).rounded()
-        guard value.isFinite, let microseconds = Int64(exactly: value) else { return nil }
-        self.microseconds = microseconds
+        // A Date stores seconds since 2001-01-01 in a Double. Whole seconds and the fraction are split first,
+        // because a Double of microseconds (about 1e15) is not exact to the microsecond.
+        let seconds = date.timeIntervalSinceReferenceDate.rounded(.down)
+        guard seconds.isFinite, let wholeSeconds = Int64(exactly: seconds) else { return nil }
+        let fraction = ((date.timeIntervalSinceReferenceDate - seconds) * 1_000_000).rounded()
+        let (scaled, scaleOverflow) = wholeSeconds.multipliedReportingOverflow(by: 1_000_000)
+        let (sum, sumOverflow) = scaled.addingReportingOverflow(Self.referenceOffset &+ Int64(fraction))
+        guard !scaleOverflow, !sumOverflow else { return nil }
+        self.microseconds = sum
     }
 
     func encode<JSONEncoder: PostgresJSONEncoder>(
@@ -140,7 +146,8 @@ enum PostgresMapping {
             case .numeric: return .decimal(try cell.decode(Decimal.self))
             case .text, .varchar, .bpchar, .name, .char: return .string(try cell.decode(String.self))
             case .bool: return .bool(try cell.decode(Bool.self))
-            case .timestamp, .timestamptz, .date: return .date(try cell.decode(Date.self))
+            case .timestamp, .timestamptz: return .date(try timestampValue(cell))
+            case .date: return .date(try cell.decode(Date.self))
             case .uuid: return .uuid(try cell.decode(UUID.self))
             case .bytea: return .bytes(Array(try cell.decode(ByteBuffer.self).readableBytesView))
             case .json, .jsonb: return .json(try cell.decode(String.self))
@@ -153,6 +160,18 @@ enum PostgresMapping {
                 sql: sql
             )
         }
+    }
+
+    /// A timestamp from its microseconds since 2000-01-01, with one rounding only (PostgresNIO adds two).
+    private static func timestampValue(_ cell: PostgresCell) throws -> Date {
+        guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 8,
+              let micros = buffer.readInteger(as: Int64.self)
+        else {
+            return try cell.decode(Date.self)
+        }
+        let (sinceReference, overflow) = micros.subtractingReportingOverflow(TimestampMicros.referenceOffset)
+        guard !overflow else { return try cell.decode(Date.self) }
+        return Date(timeIntervalSinceReferenceDate: Double(sinceReference) / 1_000_000)
     }
 
     private static func oidValue(_ cell: PostgresCell) throws -> Int {

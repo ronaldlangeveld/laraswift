@@ -423,11 +423,7 @@ func flowLongEmail() async throws {
 }
 
 /// The same check on Postgres, where varchar(255) rejects a long email.
-@Test(
-    "flow: An email that is too long gives 422 on Postgres",
-    .enabled(if: ProcessInfo.processInfo.environment["DATABASE_TEST_URL"] != nil)
-)
-func flowLongEmailPostgres() async throws {
+private func longEmailOnPostgres() async throws {
     let url = try #require(ProcessInfo.processInfo.environment["DATABASE_TEST_URL"])
     try await withExampleApp(environment: ["DATABASE_URL": url]) { test in
         let captured = capturedOutput()
@@ -1039,11 +1035,7 @@ func flowCrudModels() async throws {
 
 /// The same flow on Postgres. Set DATABASE_TEST_URL, for example
 /// postgres://postgres:secret@127.0.0.1:55433/laraswift.
-@Test(
-    "flow: models CRUD on Postgres",
-    .enabled(if: ProcessInfo.processInfo.environment["DATABASE_TEST_URL"] != nil)
-)
-func flowCrudModelsPostgres() async throws {
+private func crudOnPostgres() async throws {
     let url = try #require(ProcessInfo.processInfo.environment["DATABASE_TEST_URL"])
     try await withExampleApp(environment: ["DATABASE_URL": url]) { test in
         // A Postgres database keeps its tables between runs: start from an empty schema.
@@ -1350,4 +1342,20 @@ func flowBootBadDatabase() async throws {
     #expect(unreachable.count == 1, "\(unreachable)")
     #expect(unreachable.first?.contains("Database: cannot connect") == true, "\(unreachable)")
     #expect(elapsed < .seconds(20), "The boot took \(elapsed).")
+}
+
+// MARK: - Postgres flows
+
+/// The Postgres flows share one database, and each one starts with migrate:fresh. They run one after the other.
+@Suite("flows on Postgres", .serialized, .enabled(if: ProcessInfo.processInfo.environment["DATABASE_TEST_URL"] != nil))
+struct PostgresFlows {
+    @Test("flow: models CRUD on Postgres")
+    func crud() async throws {
+        try await crudOnPostgres()
+    }
+
+    @Test("flow: An email that is too long gives 422 on Postgres")
+    func longEmail() async throws {
+        try await longEmailOnPostgres()
+    }
 }

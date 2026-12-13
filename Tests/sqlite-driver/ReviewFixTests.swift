@@ -208,14 +208,16 @@ struct SQLiteConcurrencyReviewFixes {
     func concurrentCounts() async throws {
         try await withDatabase { _, db in
             _ = try await db.execute("CREATE TABLE t (n INTEGER)", [])
+            _ = try await db.execute("CREATE TABLE u (n INTEGER)", [])
+            _ = try await db.execute("INSERT INTO u (n) VALUES (1), (2), (3), (4), (5)", [])
             for _ in 0..<100 {
                 let counts = try await db.transaction { tx in
                     async let three = tx.execute("INSERT INTO t (n) VALUES (1), (2), (3)", [])
                     async let one = tx.execute("INSERT INTO t (n) VALUES (4)", [])
-                    async let two = tx.execute("UPDATE t SET n = n WHERE n IN (1, 2)", [])
+                    async let two = tx.execute("UPDATE u SET n = n", [])
                     return try await [three, one, two]
                 }
-                #expect(counts == [3, 1, 2])
+                #expect(counts == [3, 1, 5])
             }
         }
     }
