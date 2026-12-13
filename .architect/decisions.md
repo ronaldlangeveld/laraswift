@@ -84,3 +84,8 @@ Consequences: all 19 modules and 9 flows scaffold, build and pass `af verify --r
 ## D-008 · 2026-12-13 · Example app targets
 Modules: (package layout)
 Decision: the example app (requirements.md item 12) is not a framework module. It lives in Examples/app as a library target `ExampleApp` (the app Package and its views as SwiftPM resources) and an executable target `example`. The FlowTests target depends on ExampleApp (adapter option `flowDependencies`); it already depends on every module, LaraswiftTestHarness included.
+
+## D-009 · 2026-12-13 · Laravel parity is a guide, not a rule
+Modules: all
+Context: the user said that Laraswift does not have to be an exact 1:1 copy of Laravel.
+Decision: follow Laravel's concepts, names and developer experience, but prefer the Swift way when it is better or simpler. Do not add work only to match a PHP detail (for example PHP's password_needs_rehash result for $2a$ hashes). The wire compatibility that is already built (encrypted payloads, cookies, signed URLs) stays.

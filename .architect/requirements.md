@@ -46,6 +46,7 @@ Reference: `.architect/reference/laravel-go-survey.md`.
 - **Public API style:** Laravel and Laravel-for-Go names in Swift form (`router.get`, `Response.json`, `abort(404)`, `session.flash`). Hummingbird types stay below this API.
 - **Architect-first tooling:** `af` has no Swift language adapter. We build one in this project (`.architect/languages/swift/`) before `af init`, `af scaffold` and `af verify` can run. The Swift module ids are not decided yet.
 - **Wire compatibility:** payloads encrypted by PHP Laravel or Laravel for Go with the same `APP_KEY` must decrypt in Laraswift, and Laraswift payloads must decrypt there too. This also applies to cookies and signed URLs.
+- **Not a 1:1 copy (user, 2026-12-13):** Laraswift follows Laravel's concepts, names and developer experience, but it does not copy Laravel exactly. When Swift has a better or simpler way, use it. Do not add work or complexity only to match a PHP detail. Keep the wire compatibility above, because it is already done and costs little.
 - **No global state:** two apps in one process (for example, in parallel tests) must not share state.
 - **Docker** is available locally for Postgres and Redis in later iterations.
 
