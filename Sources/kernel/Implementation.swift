@@ -1,3 +1,4 @@
+import Foundation
 import LaraswiftClock
 import LaraswiftConfig
 import LaraswiftConsole
@@ -16,117 +17,296 @@ import LaraswiftWebMiddleware
 import Logging
 
 /// Collects the registrations of packages and the app at boot.
-public final class Registrar: Sendable {
-    // stored properties
+public final class Registrar: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state = Registrations()
+
+    init() {}
 
     /// Registers web routes.
     public func routes(_ body: @escaping @Sendable (Router) -> Void) {
-        fatalError("NOT_IMPLEMENTED: kernel.webRoutes")
+        mutate { $0.webRoutes.append(body) }
     }
 
     /// Registers API routes.
     public func apiRoutes(_ body: @escaping @Sendable (Router) -> Void) {
-        fatalError("NOT_IMPLEMENTED: kernel.apiRoutes")
+        mutate { $0.apiRoutes.append(body) }
     }
 
     /// Adds middleware at the end of a group.
     public func append(_ middleware: any Middleware, to group: MiddlewareGroup) {
-        fatalError("NOT_IMPLEMENTED: kernel.appendMiddleware")
+        mutate { $0.edits.append(MiddlewareEdit(group: group, kind: .append(middleware))) }
     }
 
     /// Adds middleware at the start of a group.
     public func prepend(_ middleware: any Middleware, to group: MiddlewareGroup) {
-        fatalError("NOT_IMPLEMENTED: kernel.prependMiddleware")
+        mutate { $0.edits.append(MiddlewareEdit(group: group, kind: .prepend(middleware))) }
     }
 
     /// Replaces middleware by its type.
     public func replace(_ type: any Middleware.Type, with middleware: any Middleware, in group: MiddlewareGroup) {
-        fatalError("NOT_IMPLEMENTED: kernel.replaceMiddleware")
+        let id = ObjectIdentifier(type)
+        let name = String(describing: type)
+        mutate { $0.edits.append(MiddlewareEdit(group: group, kind: .replace(id, name, middleware))) }
     }
 
     /// Removes middleware by its type.
     public func remove(_ type: any Middleware.Type, from group: MiddlewareGroup) {
-        fatalError("NOT_IMPLEMENTED: kernel.removeMiddleware")
+        let id = ObjectIdentifier(type)
+        let name = String(describing: type)
+        mutate { $0.edits.append(MiddlewareEdit(group: group, kind: .remove(id, name))) }
     }
 
     /// Registers a service factory.
     public func service<T: Sendable>(_ type: T.Type, _ make: @escaping @Sendable (BootContext) throws -> T) {
-        fatalError("NOT_IMPLEMENTED: kernel.service")
+        let entry = ServiceEntry(id: ObjectIdentifier(type), name: String(describing: type)) { context, services in
+            let value = try make(context)
+            services.set(value)
+        }
+        mutate { state in
+            if let index = state.services.firstIndex(where: { $0.id == entry.id }) {
+                state.services[index] = entry
+            } else {
+                state.services.append(entry)
+            }
+        }
     }
 
     /// Registers a console command.
     public func command(_ make: @escaping @Sendable (App) -> any Command) {
-        fatalError("NOT_IMPLEMENTED: kernel.command")
+        mutate { $0.commands.append(make) }
     }
 
     /// Registers a template helper.
     public func viewHelper(_ name: String, _ helper: @escaping ViewHelper) {
-        fatalError("NOT_IMPLEMENTED: kernel.viewHelper")
+        mutate { $0.helpers[name] = helper }
     }
 
     /// Adds a template folder.
     public func viewDirectory(_ path: String) {
-        fatalError("NOT_IMPLEMENTED: kernel.viewDirectory")
+        mutate { $0.directories.append(path) }
     }
 
     /// Shares data with all views.
     public func share(_ key: String, _ value: JSONValue) {
-        fatalError("NOT_IMPLEMENTED: kernel.share")
+        mutate { $0.shared[key] = value }
     }
 
     /// Registers a custom error renderer.
     public func errorRenderer(_ renderer: @escaping ErrorRenderer) {
-        fatalError("NOT_IMPLEMENTED: kernel.errorRenderer")
+        mutate { $0.renderers.append(renderer) }
     }
 
     /// Registers a startup check.
     public func check(_ name: String, _ check: @escaping @Sendable (App) async -> [String]) {
-        fatalError("NOT_IMPLEMENTED: kernel.check")
+        mutate { $0.checks.append(BootCheck(name: name, run: check)) }
+    }
+
+    // MARK: Internal
+
+    var registrations: Registrations {
+        lock.lock()
+        defer { lock.unlock() }
+        return state
+    }
+
+    /// The routes that the URLGenerator factory uses. The kernel sets them before it runs the factories.
+    var bootRoutes: [Route] {
+        get { registrations.bootRoutes }
+        set { mutate { $0.bootRoutes = newValue } }
+    }
+
+    private func mutate(_ body: (inout Registrations) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        body(&state)
     }
 }
 
 /// A booted app: config, services, routes, middleware and commands.
 public final class App: Sendable {
-    // stored properties
+    let env: Env
+    let options: Options
+    let groups: [MiddlewareGroup: [any Middleware]]
+    let allRoutes: [Route]
+    let fallback: Handler?
+    let views: any ViewEngine
+    let shared: [String: JSONValue]
+    let errors: HandleErrors
+    let logger: Logger
+    let commandFactories: [@Sendable (App) -> any Command]
+    private let configValue: Config
+    // Written once during boot, before the app is returned. Read only after that.
+    nonisolated(unsafe) private var servicesValue: Services
+
+    init(
+        config: Config,
+        env: Env,
+        options: Options,
+        groups: [MiddlewareGroup: [any Middleware]],
+        routes: [Route],
+        fallback: Handler?,
+        views: any ViewEngine,
+        shared: [String: JSONValue],
+        errors: HandleErrors,
+        logger: Logger,
+        commandFactories: [@Sendable (App) -> any Command],
+        services: Services
+    ) {
+        self.configValue = config
+        self.env = env
+        self.options = options
+        self.groups = groups
+        self.allRoutes = routes
+        self.fallback = fallback
+        self.views = views
+        self.shared = shared
+        self.errors = errors
+        self.logger = logger
+        self.commandFactories = commandFactories
+        var services = services
+        self.servicesValue = services
+        services.set(self)
+        self.servicesValue = services
+    }
 
     /// Builds an app.
     public static func boot(_ options: Options) async throws(BootError) -> App {
-        fatalError("NOT_IMPLEMENTED: kernel.boot")
+        try await Boot.run(options)
     }
 
     /// The configuration.
     public var config: Config {
-        fatalError("NOT_IMPLEMENTED: kernel.config")
+        configValue
     }
 
     /// The services.
     public var services: Services {
-        fatalError("NOT_IMPLEMENTED: kernel.appServices")
+        servicesValue
     }
 
     /// All routes.
     public var routes: [Route] {
-        fatalError("NOT_IMPLEMENTED: kernel.appRoutes")
+        allRoutes
     }
 
     /// Handles one request in memory.
     public func handle(_ request: Request) async -> Response {
-        fatalError("NOT_IMPLEMENTED: kernel.handle")
+        let chain = compose(groups[.global] ?? []) { [self] request in
+            try await dispatch(request)
+        }
+        var response: Response
+        do {
+            response = try await errors.handle(request, next: chain)
+        } catch {
+            response = await errors.render(error, request: request)
+        }
+        if request.method == .head {
+            response = withoutBody(response)
+        }
+        return response
     }
 
     /// Runs the HTTP server.
     public func serve() async throws {
-        fatalError("NOT_IMPLEMENTED: kernel.serve")
+        try await runServer(onRunning: nil)
     }
 
     /// Runs a console command.
     public func runCommand(_ arguments: [String], output: CommandOutput) async -> Int32 {
-        fatalError("NOT_IMPLEMENTED: kernel.runCommand")
+        await makeConsole().run(arguments, output: output)
     }
 
     /// The entry point: the app binary is also the CLI.
     public static func main(_ options: Options, arguments: [String]) async -> Int32 {
-        fatalError("NOT_IMPLEMENTED: kernel.main")
+        if arguments.first == "key:generate", !arguments.contains("--show") {
+            do {
+                try writeKey(EncryptionKey.generate(), to: options.envFile)
+                writeStandardOutput("Application key set successfully.\n")
+                return 0
+            } catch {
+                writeStandardError("Could not write the key to \(options.envFile): \(error)\n")
+                return 1
+            }
+        }
+        let app: App
+        do {
+            app = try await boot(options)
+        } catch {
+            for issue in error.issues {
+                writeStandardError(issue + "\n")
+            }
+            return 1
+        }
+        if arguments.isEmpty || arguments == ["serve"] {
+            do {
+                try await app.serve()
+                return 0
+            } catch {
+                writeStandardError("The server stopped with an error: \(error)\n")
+                return 1
+            }
+        }
+        return await app.runCommand(arguments, output: standardCommandOutput())
+    }
+
+    // MARK: Internal
+
+    func makeConsole() -> Console {
+        let builtIns: [any Command] = [
+            ServeCommand(app: self),
+            RouteListCommand(app: self),
+            KeyGenerateCommand(envFile: options.envFile),
+        ]
+        return Console(name: config.app.name, commands: builtIns + commandFactories.map { $0(self) })
+    }
+
+    /// Turns an error into a response with the outer error handler.
+    func renderError(_ error: any Error, request: Request) async -> Response {
+        await errors.render(error, request: request)
+    }
+
+    /// The effective middleware of a route: group middleware, then route middleware, without the excluded types.
+    func middleware(for route: Route) -> [any Middleware] {
+        let group = MiddlewareGroup(rawValue: route.group).flatMap { groups[$0] } ?? []
+        return (group + route.middleware).filter { !route.excluded.contains(ObjectIdentifier(type(of: $0))) }
+    }
+
+    private func dispatch(_ request: Request) async throws -> Response {
+        let segments = pathSegments(request.path).map { $0.removingPercentEncoding ?? $0 }
+        var allowed: [HTTPRequest.Method] = []
+        for route in allRoutes {
+            guard let parameters = match(route.path, segments), route.accepts(parameters) else { continue }
+            let methodMatches = route.method == request.method || (request.method == .head && route.method == .get)
+            guard methodMatches else {
+                allowed.append(route.method)
+                continue
+            }
+            var request = request
+            request.parameters = parameters
+            return try await run(middleware(for: route), handler: route.handler, request: request)
+        }
+        if !allowed.isEmpty {
+            var methods: [HTTPRequest.Method] = []
+            for method in allowed where !methods.contains(method) {
+                methods.append(method)
+            }
+            if methods.contains(.get), !methods.contains(.head) {
+                methods.append(.head)
+            }
+            var headers = HTTPFields()
+            headers[.allow] = methods.map(\.rawValue).joined(separator: ", ")
+            throw HTTPError(status: .methodNotAllowed, headers: headers)
+        }
+        if let fallback {
+            return try await run(groups[.web] ?? [], handler: fallback, request: request)
+        }
+        throw HTTPError(status: .notFound)
+    }
+
+    private func run(_ middleware: [any Middleware], handler: @escaping Handler, request: Request) async throws -> Response {
+        let stack = middleware + [ViewRenderer(engine: views, shared: shared), errors]
+        return try await compose(stack, handler)(request)
     }
 }
 
@@ -134,6 +314,6 @@ extension Request {
 
     /// The app of a request.
     public var app: App {
-        fatalError("NOT_IMPLEMENTED: kernel.requestApp")
+        services.require(App.self)
     }
 }
