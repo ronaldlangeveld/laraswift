@@ -53,7 +53,17 @@ public final class SQLiteDriver: DatabaseDriver, Sendable {
         try await state.acquire()
         defer { state.release() }
         let connection = try await openIfNeeded()
-        return try await body(SQLiteDatabaseConnection(connection: connection))
+        let wrapper = SQLiteDatabaseConnection(connection: connection)
+        let result: T
+        do {
+            result = try await body(wrapper)
+        } catch {
+            // A body that stops (an error, a cancelled task) must not leave a transaction open.
+            await wrapper.rollbackIfOpen()
+            throw error
+        }
+        await wrapper.rollbackIfOpen()
+        return result
     }
 
     /// Opens the connection on first use. Only the holder of the gate calls this.

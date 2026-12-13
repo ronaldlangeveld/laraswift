@@ -27,7 +27,14 @@ struct PostgresURL: Equatable, Sendable {
         guard let scheme = components.scheme?.lowercased(), scheme == "postgres" || scheme == "postgresql" else {
             throw fail("Unsupported database URL scheme. Use postgres:// or postgresql://.")
         }
-        guard let host = components.host, !host.isEmpty else {
+        guard var host = components.host, !host.isEmpty else {
+            throw fail("The Postgres URL has no host.")
+        }
+        // URLComponents keeps the brackets of an IPv6 host ([::1]); the connection needs the bare address.
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        guard !host.isEmpty else {
             throw fail("The Postgres URL has no host.")
         }
         guard let rawUser = components.percentEncodedUser, !rawUser.isEmpty,

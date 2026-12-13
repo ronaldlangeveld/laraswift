@@ -64,29 +64,31 @@ public struct Database: Sendable {
     /// Runs the body in a transaction.
     public func transaction<T: Sendable>(_ body: @Sendable (Database) async throws -> T) async throws -> T {
         let key = ObjectIdentifier(driver)
-        if let scope = TransactionContext.scopes[key] {
-            return try await nestedTransaction(in: scope, body)
+        if let current = TransactionContext.current(for: key) {
+            return try await nestedTransaction(in: current, body)
         }
         let begin = dialect.beginTransaction
         let (value, callbacks) = try await driver.withConnection { connection -> (T, [AfterCommitCallback]) in
             let scope = TransactionScope(connection: connection)
+            // The scope is closed when this block ends, after COMMIT or ROLLBACK, also on an error.
+            defer { scope.close() }
             _ = try await connection.execute(begin, [])
             var scopes = TransactionContext.scopes
-            scopes[key] = scope
+            scopes[key] = ScopeReference(scope: scope, savepoint: 0)
             let result: T
             do {
                 result = try await TransactionContext.$scopes.withValue(scopes) {
                     try await body(self)
                 }
             } catch {
-                _ = try? await connection.execute("ROLLBACK", [])
+                await Self.finish("ROLLBACK", on: connection)
                 throw error
             }
             do {
-                _ = try await connection.execute("COMMIT", [])
+                try await Self.finishThrowing("COMMIT", on: connection)
             } catch {
                 // A failed COMMIT can leave the transaction open (SQLite busy): close it.
-                _ = try? await connection.execute("ROLLBACK", [])
+                await Self.finish("ROLLBACK", on: connection)
                 throw error
             }
             return (result, scope.callbacks())
@@ -98,48 +100,68 @@ public struct Database: Sendable {
         return value
     }
 
+    /// Runs COMMIT, ROLLBACK or a savepoint end in a new unstructured task. A cancelled task
+    /// would make the driver throw CancellationError, and the transaction would stay open.
+    private static func finishThrowing(_ sql: String, on connection: any DatabaseConnection) async throws {
+        _ = try await Task { try await connection.execute(sql, []) }.value
+    }
+
+    private static func finish(_ sql: String, on connection: any DatabaseConnection) async {
+        _ = try? await finishThrowing(sql, on: connection)
+    }
+
     private func nestedTransaction<T: Sendable>(
-        in scope: TransactionScope,
+        in current: ScopeReference,
         _ body: @Sendable (Database) async throws -> T
     ) async throws -> T {
-        let (level, mark) = scope.enterSavepoint()
-        let name = "sp\(level)"
+        let scope = current.scope
+        // Sibling savepoints of one parent run one after another: an interleaved ROLLBACK TO or
+        // RELEASE of one would remove the savepoint of the other.
+        let lock = scope.siblingLock(parent: current.savepoint)
+        try await lock.acquire()
+        defer { lock.release() }
+        let id = try scope.openSavepoint(parent: current.savepoint)
+        let name = "sp\(id)"
         do {
             _ = try await scope.connection.execute("SAVEPOINT \(name)", [])
         } catch {
-            scope.leaveSavepoint(keepingCallbacks: false, mark: mark)
+            scope.discardSavepoint(id)
             throw error
         }
+        var scopes = TransactionContext.scopes
+        scopes[ObjectIdentifier(driver)] = ScopeReference(scope: scope, savepoint: id)
         let result: T
         do {
-            result = try await body(self)
+            result = try await TransactionContext.$scopes.withValue(scopes) {
+                try await body(self)
+            }
         } catch {
-            _ = try? await scope.connection.execute("ROLLBACK TO SAVEPOINT \(name)", [])
-            scope.leaveSavepoint(keepingCallbacks: false, mark: mark)
+            await Self.finish("ROLLBACK TO SAVEPOINT \(name)", on: scope.connection)
+            scope.discardSavepoint(id)
             throw error
         }
         do {
-            _ = try await scope.connection.execute("RELEASE SAVEPOINT \(name)", [])
+            try await Self.finishThrowing("RELEASE SAVEPOINT \(name)", on: scope.connection)
         } catch {
-            scope.leaveSavepoint(keepingCallbacks: false, mark: mark)
+            scope.discardSavepoint(id)
             throw error
         }
-        scope.leaveSavepoint(keepingCallbacks: true, mark: mark)
         return result
     }
 
     /// Runs a callback after the transaction commits.
     public func afterCommit(_ callback: @escaping @Sendable () async -> Void) async {
-        if let scope = TransactionContext.scopes[ObjectIdentifier(driver)] {
-            scope.add(callback)
-        } else {
-            await callback()
+        if let current = TransactionContext.current(for: ObjectIdentifier(driver)),
+           current.scope.add(callback, savepoint: current.savepoint) {
+            return
         }
+        // No transaction, or the transaction of this task has ended.
+        await callback()
     }
 
     /// Tells if the current task is inside a transaction of this driver.
     public var inTransaction: Bool {
-        TransactionContext.scopes[ObjectIdentifier(driver)] != nil
+        TransactionContext.current(for: ObjectIdentifier(driver)) != nil
     }
 
     private func compile(_ sql: String, _ bindings: [any SQLConvertible]) throws -> SQLStatement {
@@ -147,9 +169,10 @@ public struct Database: Sendable {
     }
 
     /// Uses the connection of the transaction of this task, or leases one from the driver.
+    /// A transaction that has ended is ignored, so a late task never uses its connection.
     private func withConnection<R: Sendable>(_ work: @Sendable (any DatabaseConnection) async throws -> R) async throws -> R {
-        if let scope = TransactionContext.scopes[ObjectIdentifier(driver)] {
-            return try await work(scope.connection)
+        if let current = TransactionContext.current(for: ObjectIdentifier(driver)) {
+            return try await work(current.scope.connection)
         }
         return try await driver.withConnection(work)
     }
@@ -157,50 +180,158 @@ public struct Database: Sendable {
 
 typealias AfterCommitCallback = @Sendable () async -> Void
 
-/// The task-local transaction scopes, one for each driver object.
-enum TransactionContext {
-    @TaskLocal static var scopes: [ObjectIdentifier: TransactionScope] = [:]
+/// A transaction scope and the savepoint that the current task works in (0 is the outer transaction).
+struct ScopeReference: Sendable {
+    let scope: TransactionScope
+    let savepoint: Int
 }
 
-/// The state of one open transaction: its pinned connection, the savepoint depth and the afterCommit callbacks.
-/// The depth and the callbacks assume that the body runs its nested transactions one after another.
+/// The task-local transaction scopes, one for each driver object.
+enum TransactionContext {
+    @TaskLocal static var scopes: [ObjectIdentifier: ScopeReference] = [:]
+
+    /// The reference of an open scope, or nil when there is none or it has ended.
+    static func current(for key: ObjectIdentifier) -> ScopeReference? {
+        guard let reference = scopes[key], reference.scope.isOpen else { return nil }
+        return reference
+    }
+}
+
+/// The state of one transaction: its pinned connection, the savepoints and the afterCommit callbacks.
+/// Child tasks can use it at the same time, so every member takes the lock.
 final class TransactionScope: @unchecked Sendable {
     let connection: any DatabaseConnection
     private let lock = NSLock()
-    private var depth = 0
-    private var pending: [AfterCommitCallback] = []
+    private var open = true
+    /// The last savepoint number. It only grows, so no two savepoints of a transaction share a name.
+    private var lastSavepoint = 0
+    private var parents: [Int: Int] = [:]
+    private var rolledBack: Set<Int> = []
+    private var pending: [(callback: AfterCommitCallback, savepoint: Int)] = []
+    private var locks: [Int: AsyncLock] = [:]
 
     init(connection: any DatabaseConnection) {
         self.connection = connection
     }
 
-    func add(_ callback: @escaping AfterCommitCallback) {
-        lock.lock()
-        defer { lock.unlock() }
-        pending.append(callback)
+    /// False after COMMIT or ROLLBACK.
+    var isOpen: Bool {
+        lock.withLock { open }
+    }
+
+    func close() {
+        lock.withLock { open = false }
+    }
+
+    /// Adds a callback. Returns false when the scope has ended: the caller runs the callback at once.
+    /// A callback of a savepoint that was rolled back is dropped.
+    func add(_ callback: @escaping AfterCommitCallback, savepoint: Int) -> Bool {
+        lock.withLock {
+            guard open else { return false }
+            if !isDead(savepoint) {
+                pending.append((callback, savepoint))
+            }
+            return true
+        }
     }
 
     func callbacks() -> [AfterCommitCallback] {
-        lock.lock()
-        defer { lock.unlock() }
-        return pending
+        lock.withLock { pending.map(\.callback) }
     }
 
-    /// Opens a level. Returns the savepoint number and the callback count to go back to on a rollback.
-    func enterSavepoint() -> (level: Int, mark: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        depth += 1
-        return (depth, pending.count)
-    }
-
-    func leaveSavepoint(keepingCallbacks: Bool, mark: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        depth -= 1
-        if !keepingCallbacks, pending.count > mark {
-            pending.removeSubrange(mark...)
+    /// The lock that orders the nested transactions with one parent.
+    func siblingLock(parent: Int) -> AsyncLock {
+        lock.withLock {
+            if let existing = locks[parent] { return existing }
+            let created = AsyncLock()
+            locks[parent] = created
+            return created
         }
+    }
+
+    /// Opens a savepoint under the parent and returns its number.
+    func openSavepoint(parent: Int) throws -> Int {
+        try lock.withLock {
+            guard open else {
+                throw DatabaseError(kind: .transaction, message: "The transaction has ended.")
+            }
+            lastSavepoint += 1
+            parents[lastSavepoint] = parent
+            return lastSavepoint
+        }
+    }
+
+    /// Ends a savepoint that did not complete: its callbacks, and those of its children, are dropped.
+    func discardSavepoint(_ id: Int) {
+        lock.withLock {
+            rolledBack.insert(id)
+            pending.removeAll { isDead($0.savepoint) }
+        }
+    }
+
+    /// True when the savepoint or one of its parents was rolled back. The caller holds the lock.
+    private func isDead(_ savepoint: Int) -> Bool {
+        var current = savepoint
+        while current != 0 {
+            if rolledBack.contains(current) { return true }
+            current = parents[current] ?? 0
+        }
+        return false
+    }
+}
+
+/// A FIFO lock for async code. A waiting task throws CancellationError when it is cancelled.
+final class AsyncLock: @unchecked Sendable {
+    private struct Waiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let lock = NSLock()
+    private var busy = false
+    private var waiters: [Waiter] = []
+    private var nextID: UInt64 = 0
+
+    func acquire() async throws {
+        let id = lock.withLock { () -> UInt64 in
+            nextID += 1
+            return nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let granted: Bool? = lock.withLock {
+                    if Task.isCancelled { return nil }
+                    if busy {
+                        waiters.append(Waiter(id: id, continuation: continuation))
+                        return false
+                    }
+                    busy = true
+                    return true
+                }
+                switch granted {
+                case nil: continuation.resume(throwing: CancellationError())
+                case true?: continuation.resume()
+                case false?: break
+                }
+            }
+        } onCancel: {
+            let waiter = lock.withLock { () -> Waiter? in
+                guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                return waiters.remove(at: index)
+            }
+            waiter?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func release() {
+        let next = lock.withLock { () -> Waiter? in
+            if waiters.isEmpty {
+                busy = false
+                return nil
+            }
+            return waiters.removeFirst()
+        }
+        next?.continuation.resume()
     }
 }
 

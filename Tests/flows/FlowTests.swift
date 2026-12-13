@@ -20,14 +20,32 @@ import Testing
 
 // MARK: - Helpers
 
-/// Boots the example app for a test with fast password hashing.
-private func bootExample(
+/// Boots the example app, runs the body and always shuts the app down, also when the body fails,
+/// so that a failing test does not leave a connection pool behind.
+private func withExampleApp<R>(
     environment: [String: String] = [:],
-    override: @escaping @Sendable (Registrar) throws -> Void = { _ in }
-) async throws -> TestApp {
-    var values = ["BCRYPT_ROUNDS": "4"]
-    values.merge(environment) { _, new in new }
-    return try await TestApp.boot(exampleOptions(), environment: values, override: override)
+    override: @escaping @Sendable (Registrar) throws -> Void = { _ in },
+    _ body: (TestApp) async throws -> R
+) async throws -> R {
+    try await withTestApp(exampleOptions(), environment: ["BCRYPT_ROUNDS": "4"].merging(environment) { _, new in new }, override: override, body)
+}
+
+/// Boots a TestApp, runs the body and always shuts the app down.
+private func withTestApp<R>(
+    _ options: Options,
+    environment: [String: String],
+    override: @escaping @Sendable (Registrar) throws -> Void = { _ in },
+    _ body: (TestApp) async throws -> R
+) async throws -> R {
+    let test = try await TestApp.boot(options, environment: environment, override: override)
+    do {
+        let result = try await body(test)
+        await test.shutdown()
+        return result
+    } catch {
+        await test.shutdown()
+        throw error
+    }
 }
 
 /// The options of the example app with the database package. TestApp gives it SQLite in memory
@@ -210,39 +228,39 @@ func flowBoot() async throws {
 /// 4. the response has the security headers and an encrypted session cookie
 @Test("flow: A browser gets an HTML page")
 func flowWebRequest() async throws {
-    let test = try await bootExample()
-    let sessionCookie = test.app.config.session.cookie
-    let encrypter = test.app.services.require(Encrypter.self)
-    let store = test.app.services.require((any SessionStore).self)
+    try await withExampleApp { test in
+        let sessionCookie = test.app.config.session.cookie
+        let encrypter = test.app.services.require(Encrypter.self)
+        let store = test.app.services.require((any SessionStore).self)
 
-    /// The session id inside the encrypted cookie ("<hmac prefix>|<id>").
-    func sessionID(_ response: TestResponse) throws -> String {
-        let cookie = try #require(response.response.cookies.first { $0.name == sessionCookie })
-        let plain = try encrypter.decryptString(cookie.value)
-        let id = try #require(plain.split(separator: "|", maxSplits: 1).last.map(String.init))
-        #expect(!cookie.value.contains(id), "The cookie value must be encrypted.")
-        #expect(cookie.httpOnly)
-        return id
+        /// The session id inside the encrypted cookie ("<hmac prefix>|<id>").
+        func sessionID(_ response: TestResponse) throws -> String {
+            let cookie = try #require(response.response.cookies.first { $0.name == sessionCookie })
+            let plain = try encrypter.decryptString(cookie.value)
+            let id = try #require(plain.split(separator: "|", maxSplits: 1).last.map(String.init))
+            #expect(!cookie.value.contains(id), "The cookie value must be encrypted.")
+            #expect(cookie.httpOnly)
+            return id
+        }
+
+        // The first visit starts a session.
+        let first = await test.get("/")
+        _ = try first.assertStatus(.ok)
+            .assertSee("Welcome to Laraswift Example")
+            .assertHeader("Content-Type", "text/html; charset=utf-8")
+            .assertHeader("X-Content-Type-Options", "nosniff")
+            .assertHeader("X-Frame-Options", "SAMEORIGIN")
+            .assertHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+        let firstID = try sessionID(first)
+        #expect(try await store.read(firstID) != nil)
+        #expect(first.response.cookies.contains { $0.name == "XSRF-TOKEN" && !$0.httpOnly })
+
+        // 1. GET / with the cookies of the first response (the client keeps them) and a plain cookie.
+        let second = await test.send(.get, "/", headers: [.accept: "text/html", .cookie: "theme=dark"], body: [])
+        _ = try second.assertStatus(.ok).assertSee("Laraswift Example")
+        // 2. The same session continues.
+        #expect(try sessionID(second) == firstID)
     }
-
-    // The first visit starts a session.
-    let first = await test.get("/")
-    _ = try first.assertStatus(.ok)
-        .assertSee("Welcome to Laraswift Example")
-        .assertHeader("Content-Type", "text/html; charset=utf-8")
-        .assertHeader("X-Content-Type-Options", "nosniff")
-        .assertHeader("X-Frame-Options", "SAMEORIGIN")
-        .assertHeader("Referrer-Policy", "strict-origin-when-cross-origin")
-    let firstID = try sessionID(first)
-    #expect(try await store.read(firstID) != nil)
-    #expect(first.response.cookies.contains { $0.name == "XSRF-TOKEN" && !$0.httpOnly })
-
-    // 1. GET / with the cookies of the first response (the client keeps them) and a plain cookie.
-    let second = await test.send(.get, "/", headers: [.accept: "text/html", .cookie: "theme=dark"], body: [])
-    _ = try second.assertStatus(.ok).assertSee("Laraswift Example")
-    // 2. The same session continues.
-    #expect(try sessionID(second) == firstID)
-    await test.shutdown()
 }
 
 /// Flow: A form post fails validation, then passes
@@ -256,53 +274,53 @@ func flowWebRequest() async throws {
 /// 5. the next page shows the status once
 @Test("flow: A form post fails validation, then passes")
 func flowFormValidation() async throws {
-    let test = try await bootExample()
+    try await withExampleApp { test in
 
-    // A cross-site post without a token is rejected.
-    let forged = await test.send(.post, "/users", headers: crossSiteForm, body: formBody(["name": "Mallory"]))
-    _ = try forged.assertStatus(HTTPResponse.Status(code: 419))
+        // A cross-site post without a token is rejected.
+        let forged = await test.send(.post, "/users", headers: crossSiteForm, body: formBody(["name": "Mallory"]))
+        _ = try forged.assertStatus(HTTPResponse.Status(code: 419))
 
-    // 1. The form has a CSRF token.
-    let form = await test.get("/users/create")
-    _ = try form.assertStatus(.ok).assertViewIs("users.create")
-    let token = try #require(csrfToken(in: form.text))
+        // 1. The form has a CSRF token.
+        let form = await test.get("/users/create")
+        _ = try form.assertStatus(.ok).assertViewIs("users.create")
+        let token = try #require(csrfToken(in: form.text))
 
-    // 2. An invalid email: redirect back with errors and old input. The token passes the CSRF check.
-    let invalid = await test.send(.post, "/users", headers: crossSiteForm, body: formBody([
-        "_token": token,
-        "name": "Ada Lovelace",
-        "email": "ada-at-example",
-        "password": "analytical",
-        "password_confirmation": "analytical",
-    ]))
-    _ = try invalid.assertRedirect(to: "/users/create").assertValidationErrors(["email"])
+        // 2. An invalid email: redirect back with errors and old input. The token passes the CSRF check.
+        let invalid = await test.send(.post, "/users", headers: crossSiteForm, body: formBody([
+            "_token": token,
+            "name": "Ada Lovelace",
+            "email": "ada-at-example",
+            "password": "analytical",
+            "password_confirmation": "analytical",
+        ]))
+        _ = try invalid.assertRedirect(to: "/users/create").assertValidationErrors(["email"])
 
-    // 3. The form shows the error and the old value, but not the password.
-    let again = await test.followRedirect(invalid)
-    _ = try again.assertStatus(.ok)
-        .assertSee("The email field must be a valid email address.")
-    #expect(again.text.contains(#"value="Ada Lovelace""#))
-    #expect(again.text.contains(#"value="ada-at-example""#))
-    _ = try again.assertDontSee("analytical")
+        // 3. The form shows the error and the old value, but not the password.
+        let again = await test.followRedirect(invalid)
+        _ = try again.assertStatus(.ok)
+            .assertSee("The email field must be a valid email address.")
+        #expect(again.text.contains(#"value="Ada Lovelace""#))
+        #expect(again.text.contains(#"value="ada-at-example""#))
+        _ = try again.assertDontSee("analytical")
 
-    // 4. Valid input: redirect to users.index with a flash status.
-    let valid = await test.send(.post, "/users", headers: crossSiteForm, body: formBody([
-        "_token": token,
-        "name": "Ada Lovelace",
-        "email": "ada@example.com",
-        "password": "analytical",
-        "password_confirmation": "analytical",
-    ]))
-    let usersIndex = try test.app.services.require(URLGenerator.self).route("users.index")
-    _ = try valid.assertRedirect(to: usersIndex).assertSessionHas("status", "User Ada Lovelace was created.")
+        // 4. Valid input: redirect to users.index with a flash status.
+        let valid = await test.send(.post, "/users", headers: crossSiteForm, body: formBody([
+            "_token": token,
+            "name": "Ada Lovelace",
+            "email": "ada@example.com",
+            "password": "analytical",
+            "password_confirmation": "analytical",
+        ]))
+        let usersIndex = try test.app.services.require(URLGenerator.self).route("users.index")
+        _ = try valid.assertRedirect(to: usersIndex).assertSessionHas("status", "User Ada Lovelace was created.")
 
-    // 5. The next page shows the status once.
-    let index = await test.followRedirect(valid)
-    _ = try index.assertStatus(.ok).assertViewIs("users.index")
-        .assertSee("User Ada Lovelace was created.")
-        .assertSee("Ada Lovelace <ada@example.com>")
-    _ = try await test.get("/users").assertStatus(.ok).assertDontSee("was created").assertSee("Ada Lovelace")
-    await test.shutdown()
+        // 5. The next page shows the status once.
+        let index = await test.followRedirect(valid)
+        _ = try index.assertStatus(.ok).assertViewIs("users.index")
+            .assertSee("User Ada Lovelace was created.")
+            .assertSee("Ada Lovelace <ada@example.com>")
+        _ = try await test.get("/users").assertStatus(.ok).assertDontSee("was created").assertSee("Ada Lovelace")
+    }
 }
 
 /// Flow: A JSON client uses the API
@@ -315,46 +333,107 @@ func flowFormValidation() async throws {
 /// 4. GET /api/users/{id} with a non-numeric id gives 404 JSON
 @Test("flow: A JSON client uses the API")
 func flowApiRequest() async throws {
-    let test = try await bootExample()
-    // 1. A client on another site: no CSRF token and no same-origin header.
+    try await withExampleApp { test in
+        // 1. A client on another site: no CSRF token and no same-origin header.
+        let headers: HTTPFields = [
+            .contentType: "application/json",
+            .accept: "application/json",
+            HTTPField.Name("Sec-Fetch-Site")!: "cross-site",
+        ]
+        func post(_ body: JSONValue) async throws -> TestResponse {
+            await test.send(.post, "/api/users", headers: headers, body: Array(try JSONEncoder().encode(body)))
+        }
+
+        // 2. Invalid input: 422 with the errors of each field.
+        let invalid = try await post(["name": "", "email": "nope", "password": "short"])
+        _ = try invalid.assertStatus(.unprocessableContent)
+            .assertHeader("Content-Type", "application/json")
+            .assertValidationErrors(["name", "email", "password"])
+            .assertJSON("errors.name.0", "The name field is required.")
+            .assertJSON("errors.email.0", "The email field must be a valid email address.")
+        #expect(invalid.text.contains("more errors"))
+        #expect(invalid.response.cookies.isEmpty, "The API has no session.")
+
+        // 3. Valid input: 201 with the new user, without the password.
+        let created = try await post(["name": "Grace Hopper", "email": "grace@example.com", "password": "compilers", "password_confirmation": "compilers"])
+        _ = try created.assertStatus(.created)
+            .assertJSON("data.id", 1)
+            .assertJSON("data.name", "Grace Hopper")
+            .assertJSON("data", ["id": 1, "name": "Grace Hopper", "email": "grace@example.com"])
+        _ = try await test.getJSON("/api/users/1").assertStatus(.ok).assertJSON("data.email", "grace@example.com")
+        _ = try await test.getJSON("/api/users").assertStatus(.ok).assertJSON("total", 1).assertJSON("data.0.name", "Grace Hopper")
+
+        // The same email again is a validation error.
+        let duplicate = try await post(["name": "Grace", "email": "grace@example.com", "password": "compilers", "password_confirmation": "compilers"])
+        _ = try duplicate.assertStatus(.unprocessableContent).assertJSON("errors.email.0", "The email has already been taken.")
+
+        // 4. A non-numeric id does not match the route: 404 JSON.
+        _ = try await test.getJSON("/api/users/grace").assertStatus(.notFound)
+            .assertHeader("Content-Type", "application/json")
+            .assertJSON("message", "Not Found")
+        _ = try await test.getJSON("/api/users/42").assertStatus(.notFound).assertJSON("message", "No query results for model User 42.")
+    }
+}
+
+/// The steps of the long email check. An email of 262 characters is valid for the email rule,
+/// but a varchar(255) column on Postgres rejects it, so the rules must catch it first.
+private func runLongEmailCheck(_ test: TestApp) async throws {
+    let tooLong = String(repeating: "a", count: 255) + "@b.test"
+    #expect(tooLong.count == 262)
     let headers: HTTPFields = [
         .contentType: "application/json",
         .accept: "application/json",
         HTTPField.Name("Sec-Fetch-Site")!: "cross-site",
     ]
-    func post(_ body: JSONValue) async throws -> TestResponse {
-        await test.send(.post, "/api/users", headers: headers, body: Array(try JSONEncoder().encode(body)))
+    func post(_ email: String) async throws -> TestResponse {
+        let body: JSONValue = ["name": "Long", "email": .string(email), "password": "compilers", "password_confirmation": "compilers"]
+        return await test.send(.post, "/api/users", headers: headers, body: Array(try JSONEncoder().encode(body)))
     }
 
-    // 2. Invalid input: 422 with the errors of each field.
-    let invalid = try await post(["name": "", "email": "nope", "password": "short"])
-    _ = try invalid.assertStatus(.unprocessableContent)
-        .assertHeader("Content-Type", "application/json")
-        .assertValidationErrors(["name", "email", "password"])
-        .assertJSON("errors.name.0", "The name field is required.")
-        .assertJSON("errors.email.0", "The email field must be a valid email address.")
-    #expect(invalid.text.contains("more errors"))
-    #expect(invalid.response.cookies.isEmpty, "The API has no session.")
+    // The API: 422 and no row, not 500.
+    let response = try await post(tooLong)
+    _ = try response.assertStatus(.unprocessableContent).assertValidationErrors(["email"])
+    try await test.assertDatabaseCount("users", 0)
+    // The form: the same rule.
+    let form = await test.post("/users", form: newUserForm(name: "Long", email: tooLong))
+    #expect(form.response.status != .internalServerError)
+    try await test.assertDatabaseCount("users", 0)
+    // The command: exit code 1 and no row.
+    let captured = capturedOutput()
+    #expect(await test.app.runCommand(["users:create", "Long", tooLong, "--password=compilers"], output: captured.output) == 1)
+    try await test.assertDatabaseCount("users", 0)
+    // An email of 255 characters passes.
+    let limit = String(repeating: "a", count: 248) + "@b.test"
+    #expect(limit.count == 255)
+    _ = try await post(limit).assertStatus(.created)
+    try await test.assertDatabaseCount("users", 1)
+}
 
-    // 3. Valid input: 201 with the new user, without the password.
-    let created = try await post(["name": "Grace Hopper", "email": "grace@example.com", "password": "compilers", "password_confirmation": "compilers"])
-    _ = try created.assertStatus(.created)
-        .assertJSON("data.id", 1)
-        .assertJSON("data.name", "Grace Hopper")
-        .assertJSON("data", ["id": 1, "name": "Grace Hopper", "email": "grace@example.com"])
-    _ = try await test.getJSON("/api/users/1").assertStatus(.ok).assertJSON("data.email", "grace@example.com")
-    _ = try await test.getJSON("/api/users").assertStatus(.ok).assertJSON("total", 1).assertJSON("data.0.name", "Grace Hopper")
+/// Flow: An email that is too long gives 422, not 500
+///
+/// Modules: validation, database-validation, models, kernel
+///
+/// 1. POST /api/users with a 262-character email gives 422 and stores nothing
+/// 2. the form and users:create refuse it too
+@Test("flow: An email that is too long gives 422")
+func flowLongEmail() async throws {
+    try await withExampleApp { test in
+        try await runLongEmailCheck(test)
+    }
+}
 
-    // The same email again is a validation error.
-    let duplicate = try await post(["name": "Grace", "email": "grace@example.com", "password": "compilers", "password_confirmation": "compilers"])
-    _ = try duplicate.assertStatus(.unprocessableContent).assertJSON("errors.email.0", "The email has already been taken.")
-
-    // 4. A non-numeric id does not match the route: 404 JSON.
-    _ = try await test.getJSON("/api/users/grace").assertStatus(.notFound)
-        .assertHeader("Content-Type", "application/json")
-        .assertJSON("message", "Not Found")
-    _ = try await test.getJSON("/api/users/42").assertStatus(.notFound).assertJSON("message", "No query results for model User 42.")
-    await test.shutdown()
+/// The same check on Postgres, where varchar(255) rejects a long email.
+@Test(
+    "flow: An email that is too long gives 422 on Postgres",
+    .enabled(if: ProcessInfo.processInfo.environment["DATABASE_TEST_URL"] != nil)
+)
+func flowLongEmailPostgres() async throws {
+    let url = try #require(ProcessInfo.processInfo.environment["DATABASE_TEST_URL"])
+    try await withExampleApp(environment: ["DATABASE_URL": url]) { test in
+        let captured = capturedOutput()
+        #expect(await test.app.runCommand(["migrate:fresh", "--force"], output: captured.output) == 0, "\(captured.errors.text)")
+        try await runLongEmailCheck(test)
+    }
 }
 
 /// Flow: Errors become safe responses
@@ -368,42 +447,42 @@ func flowApiRequest() async throws {
 @Test("flow: Errors become safe responses")
 func flowErrors() async throws {
     let logs = Lines()
-    let production = try await bootExample(environment: ["APP_DEBUG": "false", "APP_ENV": "production"]) { registrar in
+    try await withExampleApp(environment: ["APP_DEBUG": "false", "APP_ENV": "production"], override: { registrar in
         registrar.service(Logger.self) { _ in
             Logger(label: "flow") { _ in CapturingLogHandler(lines: logs) }
         }
+    }) { production in
+
+        // 1. abort(403) renders errors/403 with the layout.
+        let forbidden = await production.get("/admin")
+        _ = try forbidden.assertStatus(.forbidden).assertSee("403 Forbidden").assertSee("Forbidden · Laraswift Example")
+        #expect(forbidden.text.contains("<nav>"))
+        #expect(logs.all.isEmpty, "A 4xx error is not logged.")
+
+        // 2. Debug off: 500 Server Error, no details, and a log line.
+        let hidden = await production.get("/reactor")
+        _ = try hidden.assertStatus(.internalServerError)
+            .assertSee("500 Server Error")
+            .assertDontSee("The reactor overheated.")
+        #expect(logs.all.count == 1)
+        #expect(logs.text.contains("[error] The reactor overheated."))
+        #expect(logs.text.contains("path=/reactor"))
+
+        // A JSON client gets JSON.
+        _ = try await production.getJSON("/reactor").assertStatus(.internalServerError).assertJSON("message", "Server Error")
+
+        // 3. Debug on: the page shows the description.
+        try await withExampleApp(environment: ["APP_DEBUG": "true"]) { debug in
+            _ = try await debug.get("/reactor").assertStatus(.internalServerError).assertSee("The reactor overheated.")
+        }
+
+        // 4. An unknown path gives 404 and a wrong method gives 405.
+        _ = try await production.get("/missing").assertStatus(.notFound).assertSee("404 Not Found")
+        let wrongMethod = await production.send(.delete, "/users", headers: [.accept: "text/html"], body: [])
+        _ = try wrongMethod.assertStatus(.methodNotAllowed)
+        let allow = try #require(wrongMethod.response.headers[.allow])
+        #expect(allow.contains("GET") && allow.contains("POST"))
     }
-
-    // 1. abort(403) renders errors/403 with the layout.
-    let forbidden = await production.get("/admin")
-    _ = try forbidden.assertStatus(.forbidden).assertSee("403 Forbidden").assertSee("Forbidden · Laraswift Example")
-    #expect(forbidden.text.contains("<nav>"))
-    #expect(logs.all.isEmpty, "A 4xx error is not logged.")
-
-    // 2. Debug off: 500 Server Error, no details, and a log line.
-    let hidden = await production.get("/reactor")
-    _ = try hidden.assertStatus(.internalServerError)
-        .assertSee("500 Server Error")
-        .assertDontSee("The reactor overheated.")
-    #expect(logs.all.count == 1)
-    #expect(logs.text.contains("[error] The reactor overheated."))
-    #expect(logs.text.contains("path=/reactor"))
-
-    // A JSON client gets JSON.
-    _ = try await production.getJSON("/reactor").assertStatus(.internalServerError).assertJSON("message", "Server Error")
-
-    // 3. Debug on: the page shows the description.
-    let debug = try await bootExample(environment: ["APP_DEBUG": "true"])
-    _ = try await debug.get("/reactor").assertStatus(.internalServerError).assertSee("The reactor overheated.")
-
-    // 4. An unknown path gives 404 and a wrong method gives 405.
-    _ = try await production.get("/missing").assertStatus(.notFound).assertSee("404 Not Found")
-    let wrongMethod = await production.send(.delete, "/users", headers: [.accept: "text/html"], body: [])
-    _ = try wrongMethod.assertStatus(.methodNotAllowed)
-    let allow = try #require(wrongMethod.response.headers[.allow])
-    #expect(allow.contains("GET") && allow.contains("POST"))
-    await production.shutdown()
-    await debug.shutdown()
 }
 
 /// Flow: The app binary runs commands
@@ -469,49 +548,49 @@ func flowConsoleCommand() async throws {
 @Test("flow: A feature test drives the app in memory")
 func flowFeatureTest() async throws {
     // 1. A fresh database (SQLite in memory) with one user and a fake service next to it.
-    let test = try await bootExample { registrar in
+    try await withExampleApp(override: { registrar in
         registrar.service(Greeting.self) { _ in Greeting(text: "Fake") }
+    }) { test in
+        #expect(test.app.services.require(Greeting.self).text == "Fake")
+        let grace = try await User.create(test.db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
+        _ = try await test.get("/users").assertViewHas("users.0.name", "Grace Hopper")
+
+        // 2. Post the form and follow the redirect.
+        let created = await test.post("/users", form: [
+            "name": "Ada Lovelace",
+            "email": "ada@example.com",
+            "password": "analytical",
+            "password_confirmation": "analytical",
+        ])
+        _ = try created.assertRedirect(to: "/users").assertSessionHas("status", "User Ada Lovelace was created.")
+        let page = await test.followRedirect(created)
+
+        // 3. Status, view, view data and session values.
+        _ = try page.assertStatus(.ok)
+            .assertViewIs("users.index")
+            .assertViewHas("users.1.name", "Ada Lovelace")
+            .assertViewHas("users.1.id", 2)
+            .assertViewHas("lastAdded", "Ada Lovelace")
+            .assertSessionHas("last_added", "Ada Lovelace")
+            .assertSee("User Ada Lovelace was created.")
+            .assertSee("You last added Ada Lovelace.")
+        #expect(try await User.query(test.db).count() == 2)
+        let ada = try #require(try await User.query(test.db).where("email", "ada@example.com").first(User.self))
+        #expect(ada.passwordHash.hasPrefix("$2"))
+
+        // The signed invitation link works, and a changed link gives 403.
+        let link = try #require(page.response.viewPayload?.data["users"]?.at("1.invitation")?.stringValue)
+        _ = try await test.get(pathAndQuery(link)).assertStatus(.ok).assertSee("Welcome, Ada Lovelace")
+        _ = try await test.get(pathAndQuery(link).replacingOccurrences(of: "/users/2/", with: "/users/\(grace.id ?? 0)/")).assertStatus(.forbidden)
+
+        // 4. Move the clock past the session lifetime: the session is gone.
+        test.clock.advance(by: TimeInterval(test.app.config.session.lifetime * 60 + 1))
+        let expired = await test.get("/users")
+        _ = try expired.assertStatus(.ok).assertViewHas("lastAdded", nil).assertDontSee("You last added")
+        #expect(throws: TestFailure.self) {
+            _ = try expired.assertSessionHas("last_added", "Ada Lovelace")
+        }
     }
-    #expect(test.app.services.require(Greeting.self).text == "Fake")
-    let grace = try await User.create(test.db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
-    _ = try await test.get("/users").assertViewHas("users.0.name", "Grace Hopper")
-
-    // 2. Post the form and follow the redirect.
-    let created = await test.post("/users", form: [
-        "name": "Ada Lovelace",
-        "email": "ada@example.com",
-        "password": "analytical",
-        "password_confirmation": "analytical",
-    ])
-    _ = try created.assertRedirect(to: "/users").assertSessionHas("status", "User Ada Lovelace was created.")
-    let page = await test.followRedirect(created)
-
-    // 3. Status, view, view data and session values.
-    _ = try page.assertStatus(.ok)
-        .assertViewIs("users.index")
-        .assertViewHas("users.1.name", "Ada Lovelace")
-        .assertViewHas("users.1.id", 2)
-        .assertViewHas("lastAdded", "Ada Lovelace")
-        .assertSessionHas("last_added", "Ada Lovelace")
-        .assertSee("User Ada Lovelace was created.")
-        .assertSee("You last added Ada Lovelace.")
-    #expect(try await User.query(test.db).count() == 2)
-    let ada = try #require(try await User.query(test.db).where("email", "ada@example.com").first(User.self))
-    #expect(ada.passwordHash.hasPrefix("$2"))
-
-    // The signed invitation link works, and a changed link gives 403.
-    let link = try #require(page.response.viewPayload?.data["users"]?.at("1.invitation")?.stringValue)
-    _ = try await test.get(pathAndQuery(link)).assertStatus(.ok).assertSee("Welcome, Ada Lovelace")
-    _ = try await test.get(pathAndQuery(link).replacingOccurrences(of: "/users/2/", with: "/users/\(grace.id ?? 0)/")).assertStatus(.forbidden)
-
-    // 4. Move the clock past the session lifetime: the session is gone.
-    test.clock.advance(by: TimeInterval(test.app.config.session.lifetime * 60 + 1))
-    let expired = await test.get("/users")
-    _ = try expired.assertStatus(.ok).assertViewHas("lastAdded", nil).assertDontSee("You last added")
-    #expect(throws: TestFailure.self) {
-        _ = try expired.assertSessionHas("last_added", "Ada Lovelace")
-    }
-    await test.shutdown()
 }
 
 /// Flow: An HTML page uses a layout, helpers and error views
@@ -524,38 +603,38 @@ func flowFeatureTest() async throws {
 /// 4. GET /missing renders errors/404 with the layout
 @Test("flow: An HTML page uses a layout, helpers and error views")
 func flowHtmlPage() async throws {
-    let test = try await bootExample()
+    try await withExampleApp { test in
 
-    // 1. The view and the layout.
-    let page = await test.get("/users/create")
-    _ = try page.assertStatus(.ok).assertViewIs("users.create").assertSee("New user · Laraswift Example")
-    #expect(page.text.contains("<title>New user · Laraswift Example</title>"))
-    #expect(page.text.contains("<h1>New user</h1>"))
+        // 1. The view and the layout.
+        let page = await test.get("/users/create")
+        _ = try page.assertStatus(.ok).assertViewIs("users.create").assertSee("New user · Laraswift Example")
+        #expect(page.text.contains("<title>New user · Laraswift Example</title>"))
+        #expect(page.text.contains("<h1>New user</h1>"))
 
-    // 2. The CSRF field, then old input and error messages after a failed post.
-    #expect(csrfToken(in: page.text)?.count == 40)
-    let failed = await test.post("/users", form: ["name": "", "email": "ada@", "password": "short", "password_confirmation": "other"])
-    let again = await test.followRedirect(failed)
-    _ = try again.assertViewIs("users.create")
-        .assertSee("The name field is required.")
-        .assertSee("The email field must be a valid email address.")
-        .assertSee("The password field must be at least 8 characters.")
-    #expect(again.text.contains(#"<input type="email" name="email" value="ada@">"#))
-    #expect(again.text.contains(#"<input name="name" value="">"#))
+        // 2. The CSRF field, then old input and error messages after a failed post.
+        #expect(csrfToken(in: page.text)?.count == 40)
+        let failed = await test.post("/users", form: ["name": "", "email": "ada@", "password": "short", "password_confirmation": "other"])
+        let again = await test.followRedirect(failed)
+        _ = try again.assertViewIs("users.create")
+            .assertSee("The name field is required.")
+            .assertSee("The email field must be a valid email address.")
+            .assertSee("The password field must be at least 8 characters.")
+        #expect(again.text.contains(#"<input type="email" name="email" value="ada@">"#))
+        #expect(again.text.contains(#"<input name="name" value="">"#))
 
-    // 3. Links use route(...), which makes absolute URLs from APP_URL.
-    let urls = test.app.services.require(URLGenerator.self)
-    let usersIndex = try urls.route("users.index")
-    #expect(usersIndex == "http://localhost/users")
-    #expect(page.text.contains(#"<a href="\#(usersIndex)">Back to users</a>"#))
-    #expect(page.text.contains(#"<form method="POST" action="\#(try urls.route("users.store"))">"#))
+        // 3. Links use route(...), which makes absolute URLs from APP_URL.
+        let urls = test.app.services.require(URLGenerator.self)
+        let usersIndex = try urls.route("users.index")
+        #expect(usersIndex == "http://localhost/users")
+        #expect(page.text.contains(#"<a href="\#(usersIndex)">Back to users</a>"#))
+        #expect(page.text.contains(#"<form method="POST" action="\#(try urls.route("users.store"))">"#))
 
-    // 4. An unknown path renders errors/404 with the layout.
-    let missing = await test.get("/missing")
-    _ = try missing.assertStatus(.notFound).assertSee("404 Not Found")
-    #expect(missing.text.contains("<title>Not Found · Laraswift Example</title>"))
-    #expect(missing.text.contains(#"<a href="\#(usersIndex)">Users</a>"#))
-    await test.shutdown()
+        // 4. An unknown path renders errors/404 with the layout.
+        let missing = await test.get("/missing")
+        _ = try missing.assertStatus(.notFound).assertSee("404 Not Found")
+        #expect(missing.text.contains("<title>Not Found · Laraswift Example</title>"))
+        #expect(missing.text.contains(#"<a href="\#(usersIndex)">Users</a>"#))
+    }
 }
 
 // MARK: - Package flow
@@ -676,29 +755,29 @@ func flowPackage() async throws {
         .write(to: views.appendingPathComponent("hello/greeting.leaf"), atomically: true, encoding: .utf8)
     let database = DatabasePackage(migrations: ExampleApp.migrations)
     let options = Options(app: ExampleWithHello(), packages: [database, HelloPackage(viewsPath: views.path)], viewEngine: leafViewEngine())
-    let test = try await TestApp.boot(options, environment: ["HELLO_GREETING": "Ahoy"], override: { _ in })
+    try await withTestApp(options, environment: ["HELLO_GREETING": "Ahoy"]) { test in
 
-    // 2 and 3. A request uses the route, view folder, helper, shared data, service and middleware.
-    let page = await test.get("/hello/Ada")
-    _ = try page.assertStatus(.ok)
-        .assertViewIs("hello.greeting")
-        .assertSee("AHOY, Ada! (from hello)")
-        .assertSee("Hello · Laraswift Example")
-        .assertHeader("X-Greeting-By", "app")
-        .assertHeader("X-Powered-By", "hello-package")
-    // The error renderer.
-    _ = try await test.get("/hello-teapot").assertStatus(HTTPResponse.Status(code: 418)).assertSee("I am a teapot")
-    // The API route: the app removed the package API middleware.
-    let api = await test.getJSON("/api/hello")
-    _ = try api.assertStatus(.ok).assertJSON("greeting", "Ahoy").assertHeader("X-Powered-By", "hello-package")
-    #expect(api.response.headers[HTTPField.Name("X-Api-Badge")!] == nil)
-    // The app routes still work next to the package.
-    _ = try await test.get("/users").assertStatus(.ok).assertHeader("X-Greeting-By", "app")
-    // The command.
-    let (output, lines, _) = capturedOutput()
-    #expect(await test.app.runCommand(["hello:greet", "Ada", "--loud"], output: output) == 0)
-    #expect(lines.text.trimmingCharacters(in: .whitespacesAndNewlines) == "AHOY, ADA!")
-    await test.shutdown()
+        // 2 and 3. A request uses the route, view folder, helper, shared data, service and middleware.
+        let page = await test.get("/hello/Ada")
+        _ = try page.assertStatus(.ok)
+            .assertViewIs("hello.greeting")
+            .assertSee("AHOY, Ada! (from hello)")
+            .assertSee("Hello · Laraswift Example")
+            .assertHeader("X-Greeting-By", "app")
+            .assertHeader("X-Powered-By", "hello-package")
+        // The error renderer.
+        _ = try await test.get("/hello-teapot").assertStatus(HTTPResponse.Status(code: 418)).assertSee("I am a teapot")
+        // The API route: the app removed the package API middleware.
+        let api = await test.getJSON("/api/hello")
+        _ = try api.assertStatus(.ok).assertJSON("greeting", "Ahoy").assertHeader("X-Powered-By", "hello-package")
+        #expect(api.response.headers[HTTPField.Name("X-Api-Badge")!] == nil)
+        // The app routes still work next to the package.
+        _ = try await test.get("/users").assertStatus(.ok).assertHeader("X-Greeting-By", "app")
+        // The command.
+        let (output, lines, _) = capturedOutput()
+        #expect(await test.app.runCommand(["hello:greet", "Ada", "--loud"], output: output) == 0)
+        #expect(lines.text.trimmingCharacters(in: .whitespacesAndNewlines) == "AHOY, ADA!")
+    }
 
     // 4. A failing package check stops the boot.
     let missing = views.appendingPathComponent("missing").path
@@ -868,6 +947,12 @@ func flowMigrate() async throws {
     let failed = await run(broken, ["migrate"])
     #expect(failed.code == 1)
     #expect(failed.err.contains("Migration 2026_12_13_000099_break_things failed: The flow broke this migration."), "\(failed.err)")
+    // The migrations that committed before the failure are printed before the error.
+    #expect(failed.out.split(separator: "\n").map(String.init) == [
+        "Migrated: 2026_12_13_000001_create_teams_table",
+        "Migrated: 2026_12_13_000002_create_users_table",
+        "Migrated: 2026_12_13_000003_create_posts_table",
+    ], "\(failed.out)")
     #expect(try await tables(broken) == ["migrations", "teams", "users", "posts"], "The broken table must be rolled back.")
     let afterFailure = await run(broken, ["migrate:status"])
     let lines = afterFailure.out.split(separator: "\n").filter { $0.contains("2026_12_13_") }
@@ -947,9 +1032,9 @@ private func runCrudFlow(_ test: TestApp) async throws {
 /// 4. delete one; findOrFail for its id gives 404
 @Test("flow: A handler creates, reads, updates, lists and deletes models")
 func flowCrudModels() async throws {
-    let test = try await bootExample()
-    try await runCrudFlow(test)
-    await test.shutdown()
+    try await withExampleApp { test in
+        try await runCrudFlow(test)
+    }
 }
 
 /// The same flow on Postgres. Set DATABASE_TEST_URL, for example
@@ -960,17 +1045,12 @@ func flowCrudModels() async throws {
 )
 func flowCrudModelsPostgres() async throws {
     let url = try #require(ProcessInfo.processInfo.environment["DATABASE_TEST_URL"])
-    let test = try await bootExample(environment: ["DATABASE_URL": url])
-    // A Postgres database keeps its tables between runs: start from an empty schema.
-    let captured = capturedOutput()
-    #expect(await test.app.runCommand(["migrate:fresh", "--force"], output: captured.output) == 0, "\(captured.errors.text)")
-    do {
+    try await withExampleApp(environment: ["DATABASE_URL": url]) { test in
+        // A Postgres database keeps its tables between runs: start from an empty schema.
+        let captured = capturedOutput()
+        #expect(await test.app.runCommand(["migrate:fresh", "--force"], output: captured.output) == 0, "\(captured.errors.text)")
         try await runCrudFlow(test)
-    } catch {
-        await test.shutdown()
-        throw error
     }
-    await test.shutdown()
 }
 
 /// Flow: Writes in a transaction commit together or not at all
@@ -982,7 +1062,7 @@ func flowCrudModelsPostgres() async throws {
 /// 3. an afterCommit callback runs only after the outer commit
 @Test("flow: Writes in a transaction commit together or not at all")
 func flowTransaction() async throws {
-    let test = try await bootExample { registrar in
+    try await withExampleApp(override: { registrar in
         registrar.routes { router in
             // Two writes in one transaction. The second email is taken, so the second write throws.
             router.get("/tx/pair") { request in
@@ -997,66 +1077,66 @@ func flowTransaction() async throws {
                 }
             }
         }
-    }
-    let db = test.db
+    }) { test in
+        let db = test.db
 
-    // 1. The second write throws: neither row is stored.
-    let pair = await test.get("/tx/pair")
-    _ = try pair.assertStatus(HTTPResponse.Status(code: 409)).assertSee("rolled back: constraint")
-    try await test.assertDatabaseCount("users", 0)
-    try await test.assertDatabaseMissing("users", ["email": "pair@example.com"])
-    // Without a failure both writes commit together.
-    try await db.transaction { tx in
-        #expect(tx.inTransaction)
-        _ = try await User.create(tx, User(name: "First", email: "one@example.com", passwordHash: "-"))
-        _ = try await User.create(tx, User(name: "Second", email: "two@example.com", passwordHash: "-"))
-    }
-    try await test.assertDatabaseCount("users", 2)
-    #expect(db.inTransaction == false)
+        // 1. The second write throws: neither row is stored.
+        let pair = await test.get("/tx/pair")
+        _ = try pair.assertStatus(HTTPResponse.Status(code: 409)).assertSee("rolled back: constraint")
+        try await test.assertDatabaseCount("users", 0)
+        try await test.assertDatabaseMissing("users", ["email": "pair@example.com"])
+        // Without a failure both writes commit together.
+        try await db.transaction { tx in
+            #expect(tx.inTransaction)
+            _ = try await User.create(tx, User(name: "First", email: "one@example.com", passwordHash: "-"))
+            _ = try await User.create(tx, User(name: "Second", email: "two@example.com", passwordHash: "-"))
+        }
+        try await test.assertDatabaseCount("users", 2)
+        #expect(db.inTransaction == false)
 
-    // 2. A nested transaction that throws rolls back only its savepoint.
-    try await db.transaction { tx in
-        _ = try await User.create(tx, User(name: "Outer A", email: "outer-a@example.com", passwordHash: "-"))
-        do {
+        // 2. A nested transaction that throws rolls back only its savepoint.
+        try await db.transaction { tx in
+            _ = try await User.create(tx, User(name: "Outer A", email: "outer-a@example.com", passwordHash: "-"))
+            do {
+                try await tx.transaction { inner in
+                    _ = try await User.create(inner, User(name: "Inner", email: "inner@example.com", passwordHash: "-"))
+                    throw PlannedFailure()
+                }
+                Issue.record("The nested transaction did not throw.")
+            } catch is PlannedFailure {}
+            _ = try await User.create(tx, User(name: "Outer B", email: "outer-b@example.com", passwordHash: "-"))
+        }
+        try await test.assertDatabaseHas("users", ["email": "outer-a@example.com"])
+        try await test.assertDatabaseHas("users", ["email": "outer-b@example.com"])
+        try await test.assertDatabaseMissing("users", ["email": "inner@example.com"])
+        try await test.assertDatabaseCount("users", 4)
+
+        // 3. afterCommit runs only after the outer commit, also when a nested transaction registered it.
+        let events = Lines()
+        try await db.transaction { tx in
+            await tx.afterCommit { events.append("after commit (outer)") }
             try await tx.transaction { inner in
-                _ = try await User.create(inner, User(name: "Inner", email: "inner@example.com", passwordHash: "-"))
+                await inner.afterCommit { events.append("after commit (nested)") }
+                _ = try await User.create(inner, User(name: "Nested", email: "nested@example.com", passwordHash: "-"))
+            }
+            events.append("body done")
+            #expect(events.all == ["body done"], "No callback may run before the commit.")
+        }
+        #expect(events.all == ["body done", "after commit (outer)", "after commit (nested)"])
+
+        // A rolled back transaction never runs its callbacks.
+        let skipped = Lines()
+        do {
+            try await db.transaction { tx in
+                await tx.afterCommit { skipped.append("must not run") }
+                _ = try await User.create(tx, User(name: "Lost", email: "lost@example.com", passwordHash: "-"))
                 throw PlannedFailure()
             }
-            Issue.record("The nested transaction did not throw.")
+            Issue.record("The transaction did not throw.")
         } catch is PlannedFailure {}
-        _ = try await User.create(tx, User(name: "Outer B", email: "outer-b@example.com", passwordHash: "-"))
+        #expect(skipped.all.isEmpty)
+        try await test.assertDatabaseMissing("users", ["email": "lost@example.com"])
     }
-    try await test.assertDatabaseHas("users", ["email": "outer-a@example.com"])
-    try await test.assertDatabaseHas("users", ["email": "outer-b@example.com"])
-    try await test.assertDatabaseMissing("users", ["email": "inner@example.com"])
-    try await test.assertDatabaseCount("users", 4)
-
-    // 3. afterCommit runs only after the outer commit, also when a nested transaction registered it.
-    let events = Lines()
-    try await db.transaction { tx in
-        await tx.afterCommit { events.append("after commit (outer)") }
-        try await tx.transaction { inner in
-            await inner.afterCommit { events.append("after commit (nested)") }
-            _ = try await User.create(inner, User(name: "Nested", email: "nested@example.com", passwordHash: "-"))
-        }
-        events.append("body done")
-        #expect(events.all == ["body done"], "No callback may run before the commit.")
-    }
-    #expect(events.all == ["body done", "after commit (outer)", "after commit (nested)"])
-
-    // A rolled back transaction never runs its callbacks.
-    let skipped = Lines()
-    do {
-        try await db.transaction { tx in
-            await tx.afterCommit { skipped.append("must not run") }
-            _ = try await User.create(tx, User(name: "Lost", email: "lost@example.com", passwordHash: "-"))
-            throw PlannedFailure()
-        }
-        Issue.record("The transaction did not throw.")
-    } catch is PlannedFailure {}
-    #expect(skipped.all.isEmpty)
-    try await test.assertDatabaseMissing("users", ["email": "lost@example.com"])
-    await test.shutdown()
 }
 
 /// Flow: Form validation checks the database
@@ -1068,50 +1148,50 @@ func flowTransaction() async throws {
 /// 3. a JSON client gets 422 with the same messages
 @Test("flow: Form validation checks the database")
 func flowDatabaseValidation() async throws {
-    let test = try await bootExample()
-    let team = try await Team.create(test.db, Team(name: "Analysts"))
-    let teamId = try #require(team.id)
-    _ = try await User.create(test.db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
-    let taken = "The email has already been taken."
-    let unknownTeam = "The selected team id is invalid."
+    try await withExampleApp { test in
+        let team = try await Team.create(test.db, Team(name: "Analysts"))
+        let teamId = try #require(team.id)
+        _ = try await User.create(test.db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
+        let taken = "The email has already been taken."
+        let unknownTeam = "The selected team id is invalid."
 
-    // 1. A taken email: redirect back with the error and the old input.
-    _ = try await test.get("/users/create").assertStatus(.ok)
-    let duplicate = await test.post("/users", form: newUserForm(name: "Ada Two", email: "ada@example.com"))
-    _ = try duplicate.assertRedirect(to: "/users/create").assertValidationErrors(["email"])
-    let again = await test.followRedirect(duplicate)
-    _ = try again.assertStatus(.ok).assertSee(taken)
-    #expect(again.text.contains(#"value="ada@example.com""#))
-    try await test.assertDatabaseCount("users", 1)
+        // 1. A taken email: redirect back with the error and the old input.
+        _ = try await test.get("/users/create").assertStatus(.ok)
+        let duplicate = await test.post("/users", form: newUserForm(name: "Ada Two", email: "ada@example.com"))
+        _ = try duplicate.assertRedirect(to: "/users/create").assertValidationErrors(["email"])
+        let again = await test.followRedirect(duplicate)
+        _ = try again.assertStatus(.ok).assertSee(taken)
+        #expect(again.text.contains(#"value="ada@example.com""#))
+        try await test.assertDatabaseCount("users", 1)
 
-    // 2. An unknown team_id fails exists. The team id is not a sentence about a missing page.
-    _ = try await test.get("/users/create").assertStatus(.ok)
-    let wrongTeam = await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "999"))
-    _ = try wrongTeam.assertRedirect(to: "/users/create").assertValidationErrors(["team_id"])
-    _ = try await test.followRedirect(wrongTeam).assertSee(unknownTeam)
-    try await test.assertDatabaseMissing("users", ["email": "grace@example.com"])
-    // An empty team id is allowed (nullable) and a known team passes.
-    _ = try await test.get("/users/create").assertStatus(.ok)
-    _ = try await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "")).assertRedirect(to: "/users")
-    try await test.assertDatabaseHas("users", ["email": "grace@example.com", "team_id": nil])
-    _ = try await test.get("/users/create").assertStatus(.ok)
-    _ = try await test.post("/users", form: newUserForm(name: "Linus", email: "linus@example.com", teamId: String(teamId))).assertRedirect(to: "/users")
-    try await test.assertDatabaseHas("users", ["email": "linus@example.com", "team_id": teamId])
+        // 2. An unknown team_id fails exists. The team id is not a sentence about a missing page.
+        _ = try await test.get("/users/create").assertStatus(.ok)
+        let wrongTeam = await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "999"))
+        _ = try wrongTeam.assertRedirect(to: "/users/create").assertValidationErrors(["team_id"])
+        _ = try await test.followRedirect(wrongTeam).assertSee(unknownTeam)
+        try await test.assertDatabaseMissing("users", ["email": "grace@example.com"])
+        // An empty team id is allowed (nullable) and a known team passes.
+        _ = try await test.get("/users/create").assertStatus(.ok)
+        _ = try await test.post("/users", form: newUserForm(name: "Grace", email: "grace@example.com", teamId: "")).assertRedirect(to: "/users")
+        try await test.assertDatabaseHas("users", ["email": "grace@example.com", "team_id": nil])
+        _ = try await test.get("/users/create").assertStatus(.ok)
+        _ = try await test.post("/users", form: newUserForm(name: "Linus", email: "linus@example.com", teamId: String(teamId))).assertRedirect(to: "/users")
+        try await test.assertDatabaseHas("users", ["email": "linus@example.com", "team_id": teamId])
 
-    // 3. A JSON client gets 422 with the same messages.
-    let both = await test.json(.post, "/api/users", [
-        "name": "Ada Three", "email": "ada@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": 999,
-    ])
-    _ = try both.assertStatus(.unprocessableContent)
-        .assertValidationErrors(["email", "team_id"])
-        .assertJSON("errors.email.0", .string(taken))
-        .assertJSON("errors.team_id.0", .string(unknownTeam))
-    let ok = await test.json(.post, "/api/users", [
-        "name": "Ken", "email": "ken@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": .int(teamId),
-    ])
-    _ = try ok.assertStatus(.created).assertJSON("data.team_id", .int(teamId))
-    try await test.assertDatabaseCount("users", 4)
-    await test.shutdown()
+        // 3. A JSON client gets 422 with the same messages.
+        let both = await test.json(.post, "/api/users", [
+            "name": "Ada Three", "email": "ada@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": 999,
+        ])
+        _ = try both.assertStatus(.unprocessableContent)
+            .assertValidationErrors(["email", "team_id"])
+            .assertJSON("errors.email.0", .string(taken))
+            .assertJSON("errors.team_id.0", .string(unknownTeam))
+        let ok = await test.json(.post, "/api/users", [
+            "name": "Ken", "email": "ken@example.com", "password": "analytical", "password_confirmation": "analytical", "team_id": .int(teamId),
+        ])
+        _ = try ok.assertStatus(.created).assertJSON("data.team_id", .int(teamId))
+        try await test.assertDatabaseCount("users", 4)
+    }
 }
 
 /// Flow: Pages show related models without hidden queries
@@ -1127,63 +1207,61 @@ func flowRelationships() async throws {
     // This counts the real queries, so a hidden query for each user would show up as an extra statement.
     let statements = Lines()
     let driver = CountingDriver(inner: try SQLiteDriver(url: "sqlite::memory:"), statements: statements)
-    let runner = Task { try await driver.run() }
-    let test = try await bootExample { registrar in
+    try await withExampleApp(override: { registrar in
         registrar.service(Database.self) { context in
             Database(driver: driver, clock: context.services.require((any WallClock).self))
         }
+    }) { test in
+        let db = test.db
+
+        // Three users: two posts, one post and none.
+        let ada = try await User.create(db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
+        let grace = try await User.create(db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
+        _ = try await User.create(db, User(name: "Linus Torvalds", email: "linus@example.com", passwordHash: "-"))
+        let notes = try await Post.create(db, Post(userId: try #require(ada.id), title: "Notes on the Engine", body: "Bernoulli numbers."))
+        _ = try await Post.create(db, Post(userId: try #require(ada.id), title: "Poetical Science", body: "Flights of fancy."))
+        _ = try await Post.create(db, Post(userId: try #require(grace.id), title: "The first bug", body: "A moth in a relay."))
+
+        // 1. The users page: each user with their posts.
+        statements.reset()
+        let page = await test.get("/users")
+        _ = try page.assertStatus(.ok).assertViewIs("users.index")
+            .assertViewHas("users.0.name", "Ada Lovelace")
+            .assertViewHas("users.0.posts.0.title", "Notes on the Engine")
+            .assertViewHas("users.0.posts.1.title", "Poetical Science")
+            .assertViewHas("users.1.posts.0.title", "The first bug")
+            .assertViewHas("users.2.posts", [])
+            .assertSee("Notes on the Engine")
+            .assertSee("The first bug")
+        // Three statements: the page count, the page of users, and ONE query for the posts of all users.
+        // The relation query is "WHERE user_id IN (...)". A query for each user would give 3 post queries here.
+        let postQueries = statements.all.filter { $0.contains(#"FROM "posts""#) }
+        #expect(postQueries.count == 1, "\(statements.all)")
+        #expect(postQueries.first?.contains(#""user_id" IN (?, ?, ?)"#) == true, "\(postQueries)")
+        #expect(statements.all.count == 3, "\(statements.all)")
+
+        // The number of statements does not grow with the number of users: 10 more users, still 3 statements.
+        for number in 1...7 {
+            let user = try await User.create(db, User(name: "User \(number)", email: "user\(number)@example.org", passwordHash: "-"))
+            _ = try await Post.create(db, Post(userId: try #require(user.id), title: "Post \(number)", body: "-"))
+        }
+        statements.reset()
+        _ = try await test.get("/users").assertStatus(.ok).assertViewHas("users.9.posts.0.title", "Post 7")
+        #expect(statements.all.filter { $0.contains(#"FROM "posts""#) }.count == 1, "\(statements.all)")
+        #expect(statements.all.count == 3, "\(statements.all)")
+
+        // 2. The post page shows its author: the post, then the author (two statements, nothing else).
+        statements.reset()
+        let postPage = await test.get("/posts/\(try #require(notes.id))")
+        _ = try postPage.assertStatus(.ok).assertViewIs("posts.show")
+            .assertSee("Notes on the Engine")
+            .assertSee("By Ada Lovelace")
+            .assertViewHas("author.email", "ada@example.com")
+        #expect(statements.all.count == 2, "\(statements.all)")
+        #expect(statements.all.last?.contains(#"FROM "users""#) == true, "\(statements.all)")
+        _ = try await test.get("/posts/999").assertStatus(.notFound)
+
     }
-    let db = test.db
-
-    // Three users: two posts, one post and none.
-    let ada = try await User.create(db, User(name: "Ada Lovelace", email: "ada@example.com", passwordHash: "-"))
-    let grace = try await User.create(db, User(name: "Grace Hopper", email: "grace@example.com", passwordHash: "-"))
-    _ = try await User.create(db, User(name: "Linus Torvalds", email: "linus@example.com", passwordHash: "-"))
-    let notes = try await Post.create(db, Post(userId: try #require(ada.id), title: "Notes on the Engine", body: "Bernoulli numbers."))
-    _ = try await Post.create(db, Post(userId: try #require(ada.id), title: "Poetical Science", body: "Flights of fancy."))
-    _ = try await Post.create(db, Post(userId: try #require(grace.id), title: "The first bug", body: "A moth in a relay."))
-
-    // 1. The users page: each user with their posts.
-    statements.reset()
-    let page = await test.get("/users")
-    _ = try page.assertStatus(.ok).assertViewIs("users.index")
-        .assertViewHas("users.0.name", "Ada Lovelace")
-        .assertViewHas("users.0.posts.0.title", "Notes on the Engine")
-        .assertViewHas("users.0.posts.1.title", "Poetical Science")
-        .assertViewHas("users.1.posts.0.title", "The first bug")
-        .assertViewHas("users.2.posts", [])
-        .assertSee("Notes on the Engine")
-        .assertSee("The first bug")
-    // Three statements: the page count, the page of users, and ONE query for the posts of all users.
-    // The relation query is "WHERE user_id IN (...)". A query for each user would give 3 post queries here.
-    let postQueries = statements.all.filter { $0.contains(#"FROM "posts""#) }
-    #expect(postQueries.count == 1, "\(statements.all)")
-    #expect(postQueries.first?.contains(#""user_id" IN (?, ?, ?)"#) == true, "\(postQueries)")
-    #expect(statements.all.count == 3, "\(statements.all)")
-
-    // The number of statements does not grow with the number of users: 10 more users, still 3 statements.
-    for number in 1...7 {
-        let user = try await User.create(db, User(name: "User \(number)", email: "user\(number)@example.org", passwordHash: "-"))
-        _ = try await Post.create(db, Post(userId: try #require(user.id), title: "Post \(number)", body: "-"))
-    }
-    statements.reset()
-    _ = try await test.get("/users").assertStatus(.ok).assertViewHas("users.9.posts.0.title", "Post 7")
-    #expect(statements.all.filter { $0.contains(#"FROM "posts""#) }.count == 1, "\(statements.all)")
-    #expect(statements.all.count == 3, "\(statements.all)")
-
-    // 2. The post page shows its author: the post, then the author (two statements, nothing else).
-    statements.reset()
-    let postPage = await test.get("/posts/\(try #require(notes.id))")
-    _ = try postPage.assertStatus(.ok).assertViewIs("posts.show")
-        .assertSee("Notes on the Engine")
-        .assertSee("By Ada Lovelace")
-        .assertViewHas("author.email", "ada@example.com")
-    #expect(statements.all.count == 2, "\(statements.all)")
-    #expect(statements.all.last?.contains(#"FROM "users""#) == true, "\(statements.all)")
-    _ = try await test.get("/posts/999").assertStatus(.notFound)
-
-    await test.shutdown()
-    runner.cancel()
 }
 
 /// Flow: A feature test uses a fresh database
@@ -1196,37 +1274,37 @@ func flowRelationships() async throws {
 @Test("flow: A feature test uses a fresh database")
 func flowDatabaseFeatureTest() async throws {
     // 1. The migrations ran at boot: the tables exist and are empty.
-    let test = try await bootExample()
-    try await test.assertDatabaseCount("users", 0)
-    try await test.assertDatabaseCount("posts", 0)
-    let applied = try await test.db.rows("SELECT migration FROM migrations ORDER BY migration", [])
-    #expect(applied.count == ExampleApp.migrations.count)
+    try await withExampleApp { test in
+        try await test.assertDatabaseCount("users", 0)
+        try await test.assertDatabaseCount("posts", 0)
+        let applied = try await test.db.rows("SELECT migration FROM migrations ORDER BY migration", [])
+        #expect(applied.count == ExampleApp.migrations.count)
 
-    // 2. The test posts a form.
-    _ = try await test.get("/users/create").assertStatus(.ok)
-    let response = await test.post("/users", form: newUserForm(name: "Ada Lovelace", email: "ada@example.com"))
-    _ = try response.assertRedirect(to: "/users")
+        // 2. The test posts a form.
+        _ = try await test.get("/users/create").assertStatus(.ok)
+        let response = await test.post("/users", form: newUserForm(name: "Ada Lovelace", email: "ada@example.com"))
+        _ = try response.assertRedirect(to: "/users")
 
-    // 3. assertDatabaseHas finds the row, and only the right values match.
-    try await test.assertDatabaseHas("users", ["email": "ada@example.com", "name": "Ada Lovelace"])
-    try await test.assertDatabaseHas("users", ["email": "ada@example.com", "team_id": nil])
-    try await test.assertDatabaseMissing("users", ["email": "nobody@example.com"])
-    try await test.assertDatabaseMissing("users", ["password_hash": "analytical"])
-    try await test.assertDatabaseCount("users", 1)
-    await #expect(throws: TestFailure.self) {
-        try await test.assertDatabaseHas("users", ["email": "nobody@example.com"])
+        // 3. assertDatabaseHas finds the row, and only the right values match.
+        try await test.assertDatabaseHas("users", ["email": "ada@example.com", "name": "Ada Lovelace"])
+        try await test.assertDatabaseHas("users", ["email": "ada@example.com", "team_id": nil])
+        try await test.assertDatabaseMissing("users", ["email": "nobody@example.com"])
+        try await test.assertDatabaseMissing("users", ["password_hash": "analytical"])
+        try await test.assertDatabaseCount("users", 1)
+        await #expect(throws: TestFailure.self) {
+            try await test.assertDatabaseHas("users", ["email": "nobody@example.com"])
+        }
+        await #expect(throws: TestFailure.self) {
+            try await test.assertDatabaseCount("users", 2)
+        }
+
+        // A second TestApp has its own empty database.
+        try await withExampleApp { other in
+            try await other.assertDatabaseCount("users", 0)
+            try await other.assertDatabaseMissing("users", ["email": "ada@example.com"])
+            try await test.assertDatabaseCount("users", 1)
+        }
     }
-    await #expect(throws: TestFailure.self) {
-        try await test.assertDatabaseCount("users", 2)
-    }
-
-    // A second TestApp has its own empty database.
-    let other = try await bootExample()
-    try await other.assertDatabaseCount("users", 0)
-    try await other.assertDatabaseMissing("users", ["email": "ada@example.com"])
-    try await test.assertDatabaseCount("users", 1)
-    await test.shutdown()
-    await other.shutdown()
 }
 
 /// Flow: Boot reports database problems together with the other problems

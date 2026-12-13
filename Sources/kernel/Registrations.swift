@@ -16,6 +16,7 @@ struct Registrations: Sendable {
     var shared: [String: JSONValue] = [:]
     var renderers: [ErrorRenderer] = []
     var checks: [BootCheck] = []
+    var bootSteps: [BootCheck] = []
     var background: [BackgroundEntry] = []
     var bootRoutes: [Route] = []
 }
@@ -40,7 +41,7 @@ struct ServiceEntry: Sendable {
     var make: @Sendable (BootContext, inout Services) throws -> Void
 }
 
-/// One startup check.
+/// One startup check or boot step.
 struct BootCheck: Sendable {
     var name: String
     var run: @Sendable (App) async -> [String]
@@ -115,11 +116,4 @@ func withoutBody(_ response: Response) -> Response {
         copy = copy.withCookie(cookie)
     }
     return copy
-}
-
-extension Registrar {
-    /// Registers a boot step that changes state (for example migrations).
-    public func bootStep(_ name: String, _ step: @escaping @Sendable (App) async -> [String]) {
-        fatalError("NOT_IMPLEMENTED: kernel.bootStep")
-    }
 }

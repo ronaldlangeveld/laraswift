@@ -79,7 +79,7 @@ extension Model {
         return try await P.find(db, key)
     }
 
-    /// The children of many parents in one query.
+    /// The children of many parents, with one query for each 10,000 parent ids.
     public static func loadHasMany<C: Model>(_ type: C.Type, foreignKey: String, for parents: [Self], _ db: Database) async throws -> [Int: [C]] {
         var ids: [Int] = []
         var seen = Set<Int>()
@@ -90,7 +90,12 @@ extension Model {
 
         var result: [Int: [C]] = [:]
         for id in ids { result[id] = [] }
-        let children = try await C.query(db).whereIn(foreignKey, ids).orderBy("id", .asc).get(C.self)
+        // Each chunk is one query, so that a statement never passes the 65,535 bind limit of Postgres.
+        // Every child has one foreign key, so it is in one chunk only, and its parent keeps the id order.
+        var children: [C] = []
+        for chunk in chunks(of: ids) {
+            children.append(contentsOf: try await C.query(db).whereIn(foreignKey, chunk).orderBy("id", .asc).get(C.self))
+        }
         for child in children {
             if let key = try foreignKeyValue(of: child, foreignKey), result[key] != nil {
                 result[key]?.append(child)
@@ -99,7 +104,7 @@ extension Model {
         return result
     }
 
-    /// The parents of many children in one query.
+    /// The parents of many children, with one query for each 10,000 foreign keys.
     public static func loadBelongsTo<P: Model>(_ type: P.Type, foreignKey: String, for children: [Self], _ db: Database) async throws -> [Int: P] {
         var keys: [Int] = []
         var seen = Set<Int>()
@@ -109,8 +114,10 @@ extension Model {
         guard !keys.isEmpty else { return [:] }
 
         var result: [Int: P] = [:]
-        for parent in try await P.query(db).whereIn("id", keys).get(P.self) {
-            if let id = parent.id { result[id] = parent }
+        for chunk in chunks(of: keys) {
+            for parent in try await P.query(db).whereIn("id", chunk).get(P.self) {
+                if let id = parent.id { result[id] = parent }
+            }
         }
         return result
     }

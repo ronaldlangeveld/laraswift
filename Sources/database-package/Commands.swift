@@ -16,6 +16,7 @@ struct MigrateCommand: Command {
             printMigrated(names, to: output, emptyText: "Nothing to migrate.")
             return 0
         } catch let error as MigrationError {
+            printMigrated(error.completed, to: output, emptyText: nil)
             output.error(error.description)
             return 1
         }
@@ -64,6 +65,8 @@ struct MigrateFreshCommand: Command {
             printMigrated(names, to: output, emptyText: nil)
             return 0
         } catch let error as MigrationError {
+            output.info("Dropped all tables.")
+            printMigrated(error.completed, to: output, emptyText: nil)
             output.error(error.description)
             return 1
         }

@@ -135,11 +135,38 @@ enum SQLCoerce {
         case .json(let text):
             return try json(type, text, column)
         case .string(let text):
-            if let direct = try? T(from: ValueDecoder(value: value, column: column)) { return direct }
-            return try json(type, text, column)
+            do {
+                return try T(from: ValueDecoder(value: value, column: column))
+            } catch {
+                // Only text that looks like a JSON object or array is read as JSON.
+                guard let first = text.first(where: { !$0.isWhitespace }), first == "{" || first == "[" else {
+                    throw wrap(error, column)
+                }
+                return try json(type, text, column)
+            }
         default:
-            return try T(from: ValueDecoder(value: value, column: column))
+            do {
+                return try T(from: ValueDecoder(value: value, column: column))
+            } catch {
+                throw wrap(error, column)
+            }
         }
+    }
+
+    /// Turns any decoding failure into SQLError.decoding that names the column.
+    private static func wrap(_ error: any Error, _ column: String) -> SQLError {
+        if let error = error as? SQLError { return error }
+        if let error = error as? DecodingError {
+            let context: DecodingError.Context
+            switch error {
+            case .typeMismatch(_, let found), .valueNotFound(_, let found), .keyNotFound(_, let found), .dataCorrupted(let found):
+                context = found
+            @unknown default:
+                return .decoding(column: column, message: "\(error)")
+            }
+            return .decoding(column: column, message: context.debugDescription)
+        }
+        return .decoding(column: column, message: "\(error)")
     }
 
     private static func json<T: Decodable>(_ type: T.Type, _ text: String, _ column: String) throws -> T {

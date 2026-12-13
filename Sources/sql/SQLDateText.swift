@@ -15,7 +15,8 @@ enum SQLDateText {
         let (year, month, day) = civil(fromDays: days)
         let seconds = rest / 1_000_000
         let fraction = rest % 1_000_000
-        return pad(year, 4) + "-" + pad(month, 2) + "-" + pad(day, 2)
+        // A year below 1 gets a minus sign, so that parse reads it back.
+        return (year < 0 ? "-" : "") + pad(abs(year), 4) + "-" + pad(month, 2) + "-" + pad(day, 2)
             + "T" + pad(seconds / 3600, 2) + ":" + pad(seconds % 3600 / 60, 2) + ":" + pad(seconds % 60, 2)
             + "." + pad(fraction, 6) + "Z"
     }
@@ -42,8 +43,10 @@ enum SQLDateText {
             return true
         }
 
-        guard let year = digits(4), eat("-"), let month = digits(2), eat("-"), let day = digits(2) else { return nil }
-        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
+        let negativeYear = eat("-")
+        guard var year = digits(4), eat("-"), let month = digits(2), eat("-"), let day = digits(2) else { return nil }
+        if negativeYear { year = -year }
+        guard (1...12).contains(month), (1...daysInMonth(year: year, month: month)).contains(day) else { return nil }
         var micros = daysFromCivil(year: year, month: month, day: day) * microsPerDay
         if index == bytes.count {
             return Date(timeIntervalSince1970: Double(micros) / 1_000_000)
@@ -86,6 +89,16 @@ enum SQLDateText {
         }
         guard index == bytes.count else { return nil }
         return Date(timeIntervalSince1970: Double(micros) / 1_000_000)
+    }
+
+    private static func daysInMonth(year: Int64, month: Int64) -> Int64 {
+        switch month {
+        case 2:
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            return leap ? 29 : 28
+        case 4, 6, 9, 11: return 30
+        default: return 31
+        }
     }
 
     private static func pad(_ value: Int64, _ width: Int) -> String {

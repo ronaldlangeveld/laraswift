@@ -1,23 +1,64 @@
+import Foundation
 import LaraswiftDatabase
 import LaraswiftSql
 import SQLiteNIO
 
 /// The connection that a body gets. It is valid only while the body runs.
-struct SQLiteDatabaseConnection: DatabaseConnection {
-    let connection: SQLiteConnection
+/// Calls run one after another: a child task of a transaction can call execute at the same
+/// time as another one, and the changed-row count of execute needs three statements in a row.
+final class SQLiteDatabaseConnection: DatabaseConnection, @unchecked Sendable {
+    private let connection: SQLiteConnection
+    private let gate = SQLiteGate()
+    private let lock = NSLock()
+    private var transactionMayBeOpen = false
+
+    init(connection: SQLiteConnection) {
+        self.connection = connection
+    }
 
     func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
-        try await run(sql, bindings)
+        try await gate.acquire()
+        defer { gate.release() }
+        return try await run(sql, bindings)
     }
 
     func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int {
-        // SQLiteNIO has no API for sqlite3_changes(). The gate serializes the connection, so
+        try await gate.acquire()
+        defer { gate.release() }
+        // SQLiteNIO has no API for sqlite3_changes(). The gates serialize the connection, so
         // total_changes() and changes() right after the statement belong to this statement.
         // A statement that changes nothing (for example DDL) leaves total_changes() as it was.
         let before = try await counters(sql).total
         _ = try await run(sql, bindings)
         let after = try await counters(sql)
         return after.total == before ? 0 : after.changes
+    }
+
+    /// Rolls back a transaction that the body left open, so the next holder of the gate starts clean.
+    /// It runs in a new task: SQLiteNIO throws CancellationError in a cancelled task.
+    func rollbackIfOpen() async {
+        guard lock.withLock({ transactionMayBeOpen }) else { return }
+        await Task {
+            guard (try? await self.gate.acquire()) != nil else { return }
+            defer { self.gate.release() }
+            _ = try? await self.run("ROLLBACK", [])
+        }.value
+        // The statement fails when no transaction is open. Either way the transaction is closed now.
+    }
+
+    /// Tracks BEGIN, SAVEPOINT, COMMIT, END and ROLLBACK, because SQLiteNIO cannot tell the
+    /// autocommit state. BEGIN and SAVEPOINT count as open even if they fail.
+    private func noteStatement(_ sql: String) -> Bool {
+        let keyword = SQLiteStatementKind(sql)
+        switch keyword {
+        case .begin, .savepoint:
+            lock.withLock { transactionMayBeOpen = true }
+            return false
+        case .commit, .rollback:
+            return true
+        case .other:
+            return false
+        }
     }
 
     private func counters(_ sql: String) async throws -> (total: Int, changes: Int) {
@@ -33,15 +74,36 @@ struct SQLiteDatabaseConnection: DatabaseConnection {
     }
 
     private func run(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
+        let closesTransaction = noteStatement(sql)
         let binds = try bindings.map { try SQLiteMapping.data($0, sql: sql) }
         do {
             let rows: [SQLiteRow] = try await connection.query(sql, binds)
+            if closesTransaction { lock.withLock { transactionMayBeOpen = false } }
             return rows.map { row in
                 let columns = row.columns
                 return SQLRow(columns: columns.map(\.name), values: columns.map { SQLiteMapping.value($0.data) })
             }
         } catch {
             throw SQLiteErrors.map(error, sql: sql)
+        }
+    }
+}
+
+/// The first keyword of a statement, for the transaction tracking.
+enum SQLiteStatementKind {
+    case begin, savepoint, commit, rollback, other
+
+    init(_ sql: String) {
+        let words = sql.prefix(64).split(whereSeparator: { $0.isWhitespace || $0 == ";" }).map { $0.uppercased() }
+        switch words.first {
+        case "BEGIN": self = .begin
+        case "SAVEPOINT": self = .savepoint
+        case "COMMIT", "END": self = .commit
+        case "ROLLBACK":
+            // ROLLBACK [TRANSACTION] TO [SAVEPOINT] name keeps the transaction open.
+            let rest = words.dropFirst().prefix(2)
+            self = rest.contains("TO") ? .other : .rollback
+        default: self = .other
         }
     }
 }

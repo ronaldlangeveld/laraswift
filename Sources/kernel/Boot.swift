@@ -132,6 +132,15 @@ enum Boot {
                 issues.append("\(check.name): \(text)")
             }
         }
+        // 9. Boot steps change state, so they run only when boot has no other problem.
+        //    The first step with a problem stops the later steps.
+        if issues.isEmpty {
+            for step in registrations.bootSteps {
+                let problems = await step.run(app)
+                issues += problems.map { "\(step.name): \($0)" }
+                if !problems.isEmpty { break }
+            }
+        }
         if !issues.isEmpty {
             await app.shutdown()
             throw BootError(issues: issues)

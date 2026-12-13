@@ -18,7 +18,7 @@ struct CreateUserCommand: Command {
         let password = input.option("password") ?? randomString(length: 16)
         let errors = try await validate(
             ["name": .string(name), "email": .string(email), "password": .string(password)],
-            rules: ["name": [.required, .max(255)], "email": [.required, .email, .unique("users", "email")], "password": [.min(8)]],
+            rules: ["name": [.required, .max(255)], "email": [.required, .email, .max(255), .unique("users", "email")], "password": [.min(8)]],
             services: app.services
         )
         if !errors.isEmpty {

@@ -650,6 +650,24 @@ struct DefaultValueContract {
         #expect(try await defaultSQL(.postgres, Decimal(string: "12.50")!).hasSuffix("DEFAULT 12.5)"))
     }
 
+    @Test("throws SchemaError.unsupported when the table is created or changed with a Double default that is not finite")
+    func throwsForADefaultThatIsNotFinite() async throws {
+        for value in [Double.nan, .infinity, -.infinity] {
+            for dialect in [SQLDialect.postgres, .sqlite] {
+                let driver = FakeDriver(dialect: dialect)
+                await #expect(throws: SchemaError.self) {
+                    try await makeSchema(driver).create("t") { $0.double("c").defaultValue(value) }
+                }
+                await #expect(throws: SchemaError.self) {
+                    try await makeSchema(driver).table("t") { $0.double("c").defaultValue(value) }
+                }
+                #expect(driver.sqls.isEmpty, "nothing runs: \(value)")
+            }
+        }
+        // A finite Double still works.
+        #expect(try await oneColumn(.sqlite) { $0.double("c").defaultValue(2.5) } == "CREATE TABLE \"t\" (\"c\" REAL NOT NULL DEFAULT 2.5)")
+    }
+
     @Test("the DDL does not use ? placeholders for the default")
     func noBindings() async throws {
         let driver = FakeDriver(dialect: .postgres)

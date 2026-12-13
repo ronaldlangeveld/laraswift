@@ -213,7 +213,7 @@ struct PgDialectContract {
 
 @Suite("postgres-driver.pgWithConnection mapping")
 struct PgMappingContract {
-    @Test("binds int as int8, double as float8, string as text, bool, date as timestamptz, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL")
+    @Test("binds int as int8, double as float8, string with no type (the server infers it, so \"1\" works with a bigint column), bool, date as timestamptz rounded to the microsecond, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL")
     func bindsTheSqlValueCasesWithTheContractTypes() throws {
         let date = Date(timeIntervalSince1970: 1_797_156_000.125)
         let uuid = UUID(uuidString: "6BA7B810-9DAD-11D1-80B4-00C04FD430C8")!
@@ -229,7 +229,7 @@ struct PgMappingContract {
         expected.appendNull()
         expected.append(PostgresData(type: .int8, value: buffer { $0.writeInteger(Int64(-5)) }))
         expected.append(PostgresData(type: .float8, value: buffer { $0.writeInteger(Double(2.5).bitPattern) }))
-        expected.append(PostgresData(type: .text, value: buffer { $0.writeString("hi") }))
+        expected.append(UntypedText(text: "hi"))
         expected.append(PostgresData(type: .bool, value: buffer { $0.writeInteger(UInt8(1)) }))
         expected.append(PostgresData(type: .timestamptz, value: buffer {
             $0.writeInteger(Int64((date.timeIntervalSince1970 - 946_684_800) * 1_000_000))

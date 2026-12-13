@@ -326,7 +326,7 @@ public struct Query: Sendable {
         let names = values.keys.sorted()
         let assignments = names.map { "\(quote($0)) = ?" }.joined(separator: ", ")
         var bindings = names.map { values[$0]??.sqlValue ?? SQLValue.null }
-        let (whereSQL, whereBindings) = whereClause()
+        let (whereSQL, whereBindings) = writeWhereClause()
         bindings.append(contentsOf: whereBindings)
         return try await db.execute("UPDATE \(quote(table)) SET \(assignments)\(whereSQL)", bindings)
     }
@@ -334,7 +334,7 @@ public struct Query: Sendable {
     /// Deletes the matching rows.
     public func delete() async throws -> Int {
         try ensureValid()
-        let (whereSQL, bindings) = whereClause()
+        let (whereSQL, bindings) = writeWhereClause()
         return try await db.execute("DELETE FROM \(quote(table))\(whereSQL)", bindings)
     }
 

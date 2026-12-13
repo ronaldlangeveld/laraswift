@@ -23,7 +23,7 @@ struct NewUser: Validatable {
     static var rules: [String: [Rule]] {
         [
             "name": [.required, .string, .max(255)],
-            "email": [.required, .email, .unique("users", "email")],
+            "email": [.required, .email, .max(255), .unique("users", "email")],
             "password": [.required, .string, .min(8), .confirmed],
             "team_id": [.nullable, .integer, .exists("teams", "id")],
         ]

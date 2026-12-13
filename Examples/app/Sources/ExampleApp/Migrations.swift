@@ -24,9 +24,8 @@ struct CreateUsersTable: Migration {
             table.string("name")
             table.string("email").unique()
             table.string("password_hash")
-            table.timestamps()
-            // The foreign key comes last: on SQLite, a column that follows a foreign key gives a syntax error.
             table.foreignId("team_id").nullable().constrained("teams").onDelete(.setNull)
+            table.timestamps()
         }
     }
 }
@@ -38,11 +37,10 @@ struct CreatePostsTable: Migration {
     func up(_ schema: Schema) async throws {
         try await schema.create("posts") { table in
             table.id()
+            table.foreignId("user_id").constrained("users").onDelete(.cascade)
             table.string("title")
             table.text("body")
             table.timestamps()
-            // The foreign key comes last: on SQLite, a column that follows a foreign key gives a syntax error.
-            table.foreignId("user_id").constrained("users").onDelete(.cascade)
         }
     }
 }

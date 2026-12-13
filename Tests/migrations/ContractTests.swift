@@ -310,7 +310,7 @@ struct MigrateContract {
         let migrator = Migrator(db: makeDatabase(driver), migrations: [
             FakeMigration(name: "a"), FakeMigration(name: "b", failing: true), FakeMigration(name: "c"),
         ])
-        await #expect(throws: MigrationError(migration: "b", message: String(describing: Boom()))) {
+        await #expect(throws: MigrationError(migration: "b", message: String(describing: Boom()), completed: ["a"])) {
             _ = try await migrator.migrate()
         }
         #expect(driver.sqls == [
@@ -327,6 +327,29 @@ struct MigrateContract {
             "CREATE TABLE \"t_b\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)",
             "ROLLBACK",
         ])
+    }
+
+    @Test("the MigrationError carries the names that committed in this run")
+    func errorCarriesTheCompletedNames() async throws {
+        let driver = FakeDriver()
+        let migrator = Migrator(db: makeDatabase(driver), migrations: [
+            FakeMigration(name: "a"), FakeMigration(name: "b"), FakeMigration(name: "c", failing: true), FakeMigration(name: "d"),
+        ])
+        do {
+            _ = try await migrator.migrate()
+            Issue.record("migrate must throw")
+        } catch let error as MigrationError {
+            #expect(error.migration == "c")
+            #expect(error.completed == ["a", "b"])
+        }
+        // A failure of the first migration has nothing completed.
+        let first = Migrator(db: makeDatabase(FakeDriver()), migrations: [FakeMigration(name: "a", failing: true)])
+        do {
+            _ = try await first.migrate()
+            Issue.record("migrate must throw")
+        } catch let error as MigrationError {
+            #expect(error.completed.isEmpty)
+        }
     }
 
     @Test("turns the error of up into the message of the MigrationError")

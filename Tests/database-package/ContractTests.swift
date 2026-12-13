@@ -339,6 +339,51 @@ struct RegisterContract {
         #expect(broken == ["database: Migration 2026_01_01_000009_fail failed: boom"])
     }
 
+    @Test("DB_MIGRATE=auto migrates in a boot step: a failing boot leaves the database unchanged")
+    func autoMigrateLeavesTheDatabaseUnchangedWhenBootFails() async throws {
+        let path = NSTemporaryDirectory() + "laraswift-dbpkg-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let extra = ["DB_MIGRATE": "auto", "DATABASE_URL": "sqlite:\(path)"]
+        let package = DatabasePackage(migrations: [users, posts])
+
+        // A duplicate route name fails the boot, so no migration runs.
+        let issues = await bootIssues(package, extra) { registrar in
+            registrar.routes { router in
+                _ = router.get("/a") { _ in .text("a") }.name("same")
+                _ = router.get("/b") { _ in .text("b") }.name("same")
+            }
+        }
+        #expect(!issues.isEmpty)
+        try await withApp(DatabasePackage(migrations: []), ["DATABASE_URL": "sqlite:\(path)"]) { app in
+            try await expectTable(app, "users", exists: false)
+            try await expectTable(app, "posts", exists: false)
+            try await expectTable(app, "migrations", exists: false)
+        }
+
+        // Without the problem the same boot migrates.
+        try await withApp(package, extra) { app in
+            try await expectTable(app, "users", exists: true)
+            try await expectTable(app, "posts", exists: true)
+        }
+    }
+
+    @Test("the background task runs the driver of the resolved Database service")
+    func theBackgroundTaskRunsTheDriverOfTheResolvedDatabaseService() async throws {
+        let overridden = FakeDriver(.ok)
+        let override: @Sendable (Registrar) throws -> Void = { registrar in
+            registrar.service(Database.self) { context in
+                Database(driver: overridden, clock: context.services.require((any WallClock).self))
+            }
+        }
+        let app = try await App.boot(options(DatabasePackage(migrations: []), app: override))
+        for _ in 0..<100 where !overridden.runStarted {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(overridden.runStarted)
+        await app.shutdown()
+        #expect(overridden.runStopped)
+    }
+
     @Test("the check stops waiting after 5 seconds with \"Database: cannot connect: no answer in 5 seconds.\"")
     func theCheckHasATimeout() async throws {
         // The default timeout is 5 seconds.
@@ -419,6 +464,16 @@ struct Invariants {
             let failed = await run(app, ["migrate"])
             #expect(failed.code == 1)
             #expect(failed.err == ["Migration 2026_01_01_000009_fail failed: boom"])
+        }
+
+        // The migrations that committed before the failure are printed before the error.
+        try await withApp(DatabasePackage(migrations: [users, posts, FailingMigration()])) { app in
+            let failed = await run(app, ["migrate"])
+            #expect(failed.code == 1)
+            #expect(failed.out == ["Migrated: \(users.name)", "Migrated: \(posts.name)"])
+            #expect(failed.err == ["Migration 2026_01_01_000009_fail failed: boom"])
+            try await expectTable(app, "users", exists: true)
+            try await expectTable(app, "posts", exists: true)
         }
     }
 

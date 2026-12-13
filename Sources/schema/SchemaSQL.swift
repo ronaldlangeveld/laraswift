@@ -63,7 +63,7 @@ struct SchemaSQL {
         for op in ops {
             switch op {
             case .column(let column):
-                definitions.append(columnSQL(column))
+                definitions.append(try columnSQL(column))
             case .foreign(let key):
                 constraints.append(foreignKeySQL(key))
             case .index(let spec):
@@ -82,7 +82,7 @@ struct SchemaSQL {
         for op in ops {
             switch op {
             case .column(let column):
-                statements.append("ALTER TABLE \(quoted) ADD COLUMN \(columnSQL(column))")
+                statements.append("ALTER TABLE \(quoted) ADD COLUMN \(try columnSQL(column))")
             case .index(let spec):
                 statements.append(indexSQL(table: table, spec: spec))
             case .foreign(let key):
@@ -103,11 +103,11 @@ struct SchemaSQL {
 
     // MARK: - Pieces
 
-    private func columnSQL(_ column: ColumnDefinition) -> String {
+    private func columnSQL(_ column: ColumnDefinition) throws -> String {
         var sql = "\(dialect.quote(column.name)) \(typeSQL(column.kind))"
         if case .id = column.kind { return sql }
         if !column.nullableFlag { sql += " NOT NULL" }
-        if let value = column.defaultValueSQL { sql += " DEFAULT \(literal(value))" }
+        if let value = column.defaultValueSQL { sql += " DEFAULT \(try literal(value))" }
         return sql
     }
 
@@ -166,13 +166,16 @@ struct SchemaSQL {
 
     // MARK: - Default literals
 
-    private func literal(_ value: SQLValue) -> String {
+    private func literal(_ value: SQLValue) throws -> String {
         switch value {
         case .null:
             return "NULL"
         case .int(let number):
             return "\(number)"
         case .double(let number):
+            guard number.isFinite else {
+                throw SchemaError.unsupported("A Double default must be finite, not \(number)")
+            }
             return "\(number)"
         case .string(let text), .json(let text):
             return quoted(text)

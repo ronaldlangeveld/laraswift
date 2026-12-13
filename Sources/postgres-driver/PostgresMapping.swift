@@ -46,9 +46,52 @@ struct JSONBText: PostgresNonThrowingEncodable {
     }
 }
 
+/// A string parameter with no type (OID 0) in text format. The server infers the type from the SQL, so that "1"
+/// works against a bigint column and "a@b.c" against a text column, as with PDO.
+struct UntypedText: PostgresNonThrowingEncodable {
+    static var psqlType: PostgresDataType { .null }
+    static var psqlFormat: PostgresFormat { .text }
+
+    let text: String
+
+    func encode<JSONEncoder: PostgresJSONEncoder>(
+        into byteBuffer: inout ByteBuffer,
+        context: PostgresEncodingContext<JSONEncoder>
+    ) {
+        byteBuffer.writeString(text)
+    }
+}
+
+/// A timestamptz parameter in binary format: whole microseconds since 2000-01-01 (the Postgres epoch).
+/// PostgresNIO truncates the fraction, which makes about 17% of the dates 1 microsecond smaller.
+struct TimestampMicros: PostgresNonThrowingEncodable {
+    static var psqlType: PostgresDataType { .timestamptz }
+    static var psqlFormat: PostgresFormat { .binary }
+
+    /// 2000-01-01 as seconds since 1970-01-01.
+    static let postgresEpoch: Double = 946_684_800
+
+    let microseconds: Int64
+
+    /// The microseconds of a date, rounded to the nearest one, or nil when the date is not finite or out of range.
+    init?(_ date: Date) {
+        let value = ((date.timeIntervalSince1970 - Self.postgresEpoch) * 1_000_000).rounded()
+        guard value.isFinite, let microseconds = Int64(exactly: value) else { return nil }
+        self.microseconds = microseconds
+    }
+
+    func encode<JSONEncoder: PostgresJSONEncoder>(
+        into byteBuffer: inout ByteBuffer,
+        context: PostgresEncodingContext<JSONEncoder>
+    ) {
+        byteBuffer.writeInteger(microseconds)
+    }
+}
+
 enum PostgresMapping {
-    /// int as int8, double as float8, string as text, bool, date as timestamptz, uuid,
-    /// decimal as numeric, bytes as bytea, json as jsonb and null as NULL.
+    /// int as int8, double as float8, string with no type (the server infers it), bool, date as timestamptz
+    /// rounded to the microsecond, uuid, decimal as numeric, bytes as bytea, json as jsonb and null as NULL.
+    /// A NaN decimal and a date out of range throw SQLError.encoding.
     static func bindings(_ values: [SQLValue]) throws -> PostgresBindings {
         var bindings = PostgresBindings(capacity: values.count)
         for value in values {
@@ -56,11 +99,18 @@ enum PostgresMapping {
             case .null: bindings.appendNull()
             case .int(let number): bindings.append(Int64(number))
             case .double(let number): bindings.append(number)
-            case .string(let text): bindings.append(text)
+            case .string(let text): bindings.append(UntypedText(text: text))
             case .bool(let flag): bindings.append(flag)
-            case .date(let date): bindings.append(date)
+            case .date(let date):
+                guard let micros = TimestampMicros(date) else {
+                    throw SQLError.encoding("A date that is not finite or out of range cannot be bound on Postgres.")
+                }
+                bindings.append(micros)
             case .uuid(let uuid): bindings.append(uuid)
-            case .decimal(let decimal): try bindings.append(decimal)
+            case .decimal(let decimal):
+                // PostgresNIO traps on a NaN decimal.
+                guard !decimal.isNaN else { throw SQLError.encoding("A NaN decimal cannot be bound on Postgres.") }
+                try bindings.append(decimal)
             case .bytes(let bytes): bindings.append(ByteBuffer(bytes: bytes))
             case .json(let text): bindings.append(JSONBText(text: text))
             }

@@ -85,11 +85,13 @@ private final class FakeConnection: DatabaseConnection {
     }
 
     func query(_ sql: String, _ bindings: [SQLValue]) async throws -> [SQLRow] {
+        if driver.throwsWhenCancelled, Task.isCancelled { throw CancellationError() }
         driver.recorder.add(.sql(connection: id, sql: sql, bindings: bindings))
         return try driver.onQuery(sql, bindings)
     }
 
     func execute(_ sql: String, _ bindings: [SQLValue]) async throws -> Int {
+        if driver.throwsWhenCancelled, Task.isCancelled { throw CancellationError() }
         driver.recorder.add(.sql(connection: id, sql: sql, bindings: bindings))
         return try driver.onExecute(sql, bindings)
     }
@@ -98,6 +100,8 @@ private final class FakeConnection: DatabaseConnection {
 private final class FakeDriver: DatabaseDriver, @unchecked Sendable {
     let dialect: SQLDialect
     let recorder = Recorder()
+    /// Like SQLiteNIO: a statement in a cancelled task throws CancellationError and does not run.
+    var throwsWhenCancelled = false
     var onQuery: @Sendable (String, [SQLValue]) throws -> [SQLRow] = { _, _ in [] }
     var onExecute: @Sendable (String, [SQLValue]) throws -> Int = { _, _ in 0 }
 
@@ -358,7 +362,7 @@ struct TransactionContract {
         }
     }
 
-    @Test("a nested call runs SAVEPOINT sp1 and RELEASE SAVEPOINT sp1 (sp2 for the next level), and ROLLBACK TO SAVEPOINT sp1 when its body throws; the outer transaction continues")
+    @Test("a nested call runs SAVEPOINT sp1 and RELEASE SAVEPOINT sp1 (a new N for each savepoint of the transaction: sp1, sp2, sp3), and ROLLBACK TO SAVEPOINT when its body throws; the outer transaction continues")
     func aNestedCallRunsSavepointSp1AndReleaseSavepointSp1Sp2ForTheNe() async throws {
         let driver = FakeDriver()
         let database = makeDatabase(driver)
@@ -370,7 +374,7 @@ struct TransactionContract {
                     _ = try await level2.execute("c", [])
                 }
             }
-            // The next nested call at the same level uses sp1 again and fails.
+            // The next nested call gets a new number (sp3) and fails.
             await #expect(throws: Boom()) {
                 try await tx.transaction { inner -> Int in
                     _ = try await inner.execute("d", [])
@@ -383,7 +387,7 @@ struct TransactionContract {
         #expect(driver.recorder.sqls(on: 1) == [
             "BEGIN IMMEDIATE", "a",
             "SAVEPOINT sp1", "b", "SAVEPOINT sp2", "c", "RELEASE SAVEPOINT sp2", "RELEASE SAVEPOINT sp1",
-            "SAVEPOINT sp1", "d", "ROLLBACK TO SAVEPOINT sp1",
+            "SAVEPOINT sp3", "d", "ROLLBACK TO SAVEPOINT sp3",
             "e", "COMMIT",
         ])
     }
@@ -677,6 +681,307 @@ struct Invariants {
 
 @Suite("database.driver")
 struct DriverContract {
-    @Test("returns the driver given to init", .disabled("todo"))
-    func returnsTheDriverGivenToInit() async throws {}
+    @Test("returns the driver given to init")
+    func returnsTheDriverGivenToInit() async throws {
+        let driver = FakeDriver()
+        #expect(makeDatabase(driver).driver === driver)
+    }
+}
+
+// MARK: - Review fixes (R-004, R-005, R-006, R-010)
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
+private final class TaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<Void, Never>?
+    var task: Task<Void, Never>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+private func cancelCurrentTask() {
+    withUnsafeCurrentTask { $0?.cancel() }
+}
+
+@Suite("database.reviewFixes.cancellation")
+struct CancellationReviewFixes {
+    @Test("COMMIT runs when the task is cancelled in the middle of the body")
+    func commitInACancelledTask() async throws {
+        let driver = FakeDriver()
+        driver.throwsWhenCancelled = true
+        try await makeDatabase(driver).transaction { tx in
+            _ = try await tx.execute("a", [])
+            cancelCurrentTask()
+        }
+        #expect(driver.recorder.sqls(on: 1) == ["BEGIN IMMEDIATE", "a", "COMMIT"])
+    }
+
+    @Test("ROLLBACK runs when the body throws in a cancelled task")
+    func rollbackInACancelledTask() async throws {
+        let driver = FakeDriver()
+        driver.throwsWhenCancelled = true
+        await #expect(throws: CancellationError.self) {
+            try await makeDatabase(driver).transaction { tx -> Int in
+                _ = try await tx.execute("a", [])
+                cancelCurrentTask()
+                try Task.checkCancellation()
+                return 1
+            }
+        }
+        #expect(driver.recorder.sqls(on: 1) == ["BEGIN IMMEDIATE", "a", "ROLLBACK"])
+    }
+
+    @Test("ROLLBACK TO SAVEPOINT and RELEASE SAVEPOINT run in a cancelled task")
+    func savepointInACancelledTask() async throws {
+        let driver = FakeDriver()
+        driver.throwsWhenCancelled = true
+        await #expect(throws: CancellationError.self) {
+            try await makeDatabase(driver).transaction { tx -> Int in
+                try await tx.transaction { inner in
+                    _ = try await inner.execute("kept", [])
+                    cancelCurrentTask()
+                }
+                try await tx.transaction { inner -> Int in
+                    try Task.checkCancellation()
+                    return 1
+                }
+                return 1
+            }
+        }
+        #expect(driver.recorder.sqls(on: 1) == ["BEGIN IMMEDIATE", "SAVEPOINT sp1", "kept", "RELEASE SAVEPOINT sp1", "ROLLBACK"])
+    }
+
+    @Test("a real cancelled task leaves no open transaction")
+    func cancelledTaskInTheMiddle() async throws {
+        let driver = FakeDriver()
+        driver.throwsWhenCancelled = true
+        let database = makeDatabase(driver)
+        let started = Flag()
+        let task = Task {
+            try await database.transaction { tx in
+                _ = try await tx.execute("a", [])
+                started.set()
+                try await Task.sleep(for: .seconds(30))
+            }
+        }
+        while !started.isSet { await Task.yield() }
+        task.cancel()
+        _ = await task.result
+        #expect(driver.recorder.sqls(on: 1) == ["BEGIN IMMEDIATE", "a", "ROLLBACK"])
+    }
+}
+
+@Suite("database.reviewFixes.closedScope")
+struct ClosedScopeReviewFixes {
+    @Test("a task that outlives the transaction uses a new connection and is outside the transaction")
+    func lateTaskLeavesTheClosedScope() async throws {
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let (go, goContinuation) = AsyncStream<Void>.makeStream()
+        let seen = TaskBox()
+        let inside = Flag()
+        try await database.transaction { tx in
+            seen.task = Task {
+                for await _ in go { break }
+                _ = try? await tx.execute("late", [])
+                if tx.inTransaction { inside.set() }
+            }
+        }
+        goContinuation.yield()
+        await seen.task?.value
+        #expect(!inside.isSet)
+        #expect(driver.recorder.sqls(on: 1) == ["BEGIN IMMEDIATE", "COMMIT"])
+        #expect(driver.recorder.sqls(on: 2) == ["late"])
+    }
+
+    @Test("a task that outlives the transaction can start a new transaction of its own")
+    func lateTaskStartsANewTransaction() async throws {
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let (go, goContinuation) = AsyncStream<Void>.makeStream()
+        let seen = TaskBox()
+        try await database.transaction { tx in
+            seen.task = Task {
+                for await _ in go { break }
+                try? await tx.transaction { inner in _ = try await inner.execute("late", []) }
+            }
+        }
+        goContinuation.yield()
+        await seen.task?.value
+        #expect(driver.recorder.sqls(on: 2) == ["BEGIN IMMEDIATE", "late", "COMMIT"])
+    }
+
+    @Test("afterCommit from a task that outlives the transaction runs at once")
+    func lateAfterCommitRuns() async throws {
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let (go, goContinuation) = AsyncStream<Void>.makeStream()
+        let seen = TaskBox()
+        let ran = Flag()
+        try await database.transaction { tx in
+            seen.task = Task {
+                for await _ in go { break }
+                await tx.afterCommit { ran.set() }
+            }
+        }
+        goContinuation.yield()
+        await seen.task?.value
+        #expect(ran.isSet)
+    }
+
+    @Test("the scope is also closed after a rollback")
+    func closedAfterRollback() async throws {
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let (go, goContinuation) = AsyncStream<Void>.makeStream()
+        let seen = TaskBox()
+        let inside = Flag()
+        await #expect(throws: Boom()) {
+            try await database.transaction { tx -> Int in
+                seen.task = Task {
+                    for await _ in go { break }
+                    if tx.inTransaction { inside.set() }
+                    _ = try? await tx.execute("late", [])
+                }
+                throw Boom()
+            }
+        }
+        goContinuation.yield()
+        await seen.task?.value
+        #expect(!inside.isSet)
+        #expect(driver.recorder.sqls(on: 2) == ["late"])
+    }
+}
+
+@Suite("database.reviewFixes.savepoints")
+struct SavepointReviewFixes {
+    @Test("concurrent nested transactions get different savepoints and do not interleave")
+    func concurrentChildTasks() async throws {
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        try await database.transaction { tx in
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for name in ["a", "b", "c"] {
+                    group.addTask {
+                        try await tx.transaction { inner in
+                            _ = try await inner.execute("work \(name)", [])
+                            await Task.yield()
+                            _ = try await inner.execute("more \(name)", [])
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+        let sqls = driver.recorder.sqls(on: 1)
+        #expect(sqls.first == "BEGIN IMMEDIATE")
+        #expect(sqls.last == "COMMIT")
+        let middle = Array(sqls.dropFirst().dropLast())
+        #expect(middle.count == 12)
+        // Each child is one block: SAVEPOINT spN, work, more, RELEASE spN.
+        var names: [String] = []
+        for start in stride(from: 0, to: middle.count, by: 4) {
+            let block = Array(middle[start..<start + 4])
+            let number = block[0].replacingOccurrences(of: "SAVEPOINT sp", with: "")
+            #expect(block[0].hasPrefix("SAVEPOINT sp"))
+            #expect(block[3] == "RELEASE SAVEPOINT sp\(number)")
+            #expect(block[1].hasPrefix("work "))
+            #expect(block[2] == "more " + block[1].dropFirst("work ".count))
+            names.append(block[0])
+        }
+        #expect(Set(names).count == 3)
+    }
+
+    @Test("a failing nested transaction does not undo a sibling, and drops only its own callbacks")
+    func failingSiblingKeepsTheOther() async throws {
+        struct Failure: Error {}
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let recorder = driver.recorder
+        try await database.transaction { tx in
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    do {
+                        try await tx.transaction { inner in
+                            await inner.afterCommit { recorder.add(.note("failing callback")) }
+                            _ = try await inner.execute("bad", [])
+                            await Task.yield()
+                            throw Failure()
+                        }
+                    } catch is Failure {}
+                }
+                group.addTask {
+                    try await tx.transaction { inner in
+                        await inner.afterCommit { recorder.add(.note("good callback")) }
+                        _ = try await inner.execute("good", [])
+                        await Task.yield()
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+        let sqls = recorder.sqls(on: 1)
+        #expect(sqls.first == "BEGIN IMMEDIATE")
+        #expect(sqls.last == "COMMIT")
+        let rolledBack = sqls.filter { $0.hasPrefix("ROLLBACK TO SAVEPOINT") }
+        let released = sqls.filter { $0.hasPrefix("RELEASE SAVEPOINT") }
+        #expect(rolledBack.count == 1)
+        #expect(released.count == 1)
+        #expect(Set(rolledBack.map { $0.replacingOccurrences(of: "ROLLBACK TO ", with: "") })
+            .isDisjoint(with: Set(released.map { $0.replacingOccurrences(of: "RELEASE ", with: "") })))
+        let notes = recorder.events.compactMap { event -> String? in
+            if case .note(let text) = event { return text }
+            return nil
+        }
+        #expect(notes == ["good callback"])
+    }
+
+    @Test("a callback that a late task adds to a rolled back savepoint is dropped")
+    func lateCallbackOfARolledBackSavepoint() async throws {
+        struct Failure: Error {}
+        let driver = FakeDriver()
+        let database = makeDatabase(driver)
+        let recorder = driver.recorder
+        let (go, goContinuation) = AsyncStream<Void>.makeStream()
+        let seen = TaskBox()
+        try await database.transaction { tx in
+            do {
+                try await tx.transaction { inner in
+                    seen.task = Task {
+                        for await _ in go { break }
+                        await inner.afterCommit { recorder.add(.note("late")) }
+                    }
+                    throw Failure()
+                }
+            } catch is Failure {}
+            goContinuation.yield()
+            await seen.task?.value
+        }
+        #expect(!recorder.events.contains(.note("late")))
+    }
+
+    @Test("a nested transaction in a nested transaction keeps its own numbers and the outer ones")
+    func deepNesting() async throws {
+        let driver = FakeDriver()
+        try await makeDatabase(driver).transaction { tx in
+            try await tx.transaction { one in
+                try await one.transaction { _ in }
+                try await one.transaction { _ in }
+            }
+            try await tx.transaction { _ in }
+        }
+        #expect(driver.recorder.sqls(on: 1) == [
+            "BEGIN IMMEDIATE",
+            "SAVEPOINT sp1", "SAVEPOINT sp2", "RELEASE SAVEPOINT sp2", "SAVEPOINT sp3", "RELEASE SAVEPOINT sp3", "RELEASE SAVEPOINT sp1",
+            "SAVEPOINT sp4", "RELEASE SAVEPOINT sp4",
+            "COMMIT",
+        ])
+    }
 }

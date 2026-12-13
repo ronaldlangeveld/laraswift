@@ -51,13 +51,19 @@ public struct DatabasePackage: Package, Sendable {
             return Database(driver: driver, clock: context.services.require((any WallClock).self))
         }
 
+        // The driver of the resolved Database service, so that an override of Database gets its driver run.
         registrar.background("database") { app in
-            guard let driver = app.services.get(DriverBox.self)?.driver else { return }
+            guard let driver = app.services.get(Database.self)?.driver else { return }
             try await driver.run()
         }
 
         registrar.check("database") { app in
             await checkDatabase(app, migrations: migrations, timeout: connectTimeout)
+        }
+
+        // DB_MIGRATE=auto. A boot step, so that a failing boot leaves the database unchanged.
+        registrar.bootStep("database") { app in
+            await autoMigrate(app, migrations: migrations)
         }
 
         registrar.command { app in MigrateCommand(app: app, migrations: migrations) }
@@ -142,15 +148,21 @@ private func checkDatabase(_ app: App, migrations: [any Migration], timeout: Dou
         return problems
     }
 
-    let migrate = app.services.get(Env.self)?.string("DB_MIGRATE") == "auto"
-    if migrate, problems.isEmpty {
-        do {
-            _ = try await Migrator(db: database, migrations: migrations).migrate()
-        } catch {
-            problems.append(describe(error))
-        }
-    }
     return problems
+}
+
+// MARK: Boot step
+
+/// Runs the pending migrations when DB_MIGRATE is auto. The kernel runs it only when boot has no other problem.
+private func autoMigrate(_ app: App, migrations: [any Migration]) async -> [String] {
+    guard app.services.get(Env.self)?.string("DB_MIGRATE") == "auto" else { return [] }
+    guard let database = app.services.get(Database.self) else { return [] }
+    do {
+        _ = try await Migrator(db: database, migrations: migrations).migrate()
+        return []
+    } catch {
+        return [describe(error)]
+    }
 }
 
 private func describe(_ error: any Error) -> String {

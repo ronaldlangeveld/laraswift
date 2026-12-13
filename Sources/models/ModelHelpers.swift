@@ -61,3 +61,13 @@ private func pluralize(_ name: String) -> String {
     }
     return head + word + "s"
 }
+
+/// The most keys in one whereIn query of a loader.
+let loaderChunkSize = 10_000
+
+/// Splits keys into chunks of at most loaderChunkSize.
+func chunks(of keys: [Int]) -> [[Int]] {
+    stride(from: 0, to: keys.count, by: loaderChunkSize).map { start in
+        Array(keys[start..<Swift.min(start + loaderChunkSize, keys.count)])
+    }
+}

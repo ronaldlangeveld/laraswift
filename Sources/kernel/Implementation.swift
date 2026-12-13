@@ -107,6 +107,12 @@ public final class Registrar: @unchecked Sendable {
         mutate { $0.checks.append(BootCheck(name: name, run: check)) }
     }
 
+    /// Registers a boot step that changes state (for example migrations).
+    /// A step runs after every check, in registration order, and only when boot has no other problem.
+    public func bootStep(_ name: String, _ step: @escaping @Sendable (App) async -> [String]) {
+        mutate { $0.bootSteps.append(BootCheck(name: name, run: step)) }
+    }
+
     // MARK: Internal
 
     var registrations: Registrations {
@@ -141,11 +147,13 @@ public final class App: Sendable {
     let logger: Logger
     let commandFactories: [@Sendable (App) -> any Command]
     private let configValue: Config
-    // Written once during boot, before the app is returned. Read only after that.
-    nonisolated(unsafe) private var servicesValue: Services
-    // The background tasks. The lock guards them: boot, shutdown and serve can run on different threads.
-    private let taskLock = NSLock()
-    nonisolated(unsafe) private var tasks: [Task<Void, Never>] = []
+    // The services without the App. The App is added when `services` is read, so that the App
+    // does not hold a strong reference to itself.
+    private let servicesValue: Services
+    // The background tasks. The store is shared with the task view (see taskView()).
+    private let tasks: TaskStore
+    // Only the app that boot returns cancels the tasks when it is freed. The task view does not.
+    private let ownsTasks: Bool
 
     init(
         config: Config,
@@ -159,7 +167,9 @@ public final class App: Sendable {
         errors: HandleErrors,
         logger: Logger,
         commandFactories: [@Sendable (App) -> any Command],
-        services: Services
+        services: Services,
+        tasks: TaskStore = TaskStore(),
+        ownsTasks: Bool = true
     ) {
         self.configValue = config
         self.env = env
@@ -172,10 +182,16 @@ public final class App: Sendable {
         self.errors = errors
         self.logger = logger
         self.commandFactories = commandFactories
-        var services = services
         self.servicesValue = services
-        services.set(self)
-        self.servicesValue = services
+        self.tasks = tasks
+        self.ownsTasks = ownsTasks
+    }
+
+    deinit {
+        // An app that nobody shut down stops its tasks (for example a connection pool).
+        if ownsTasks {
+            tasks.cancelAll()
+        }
     }
 
     /// Builds an app.
@@ -188,9 +204,11 @@ public final class App: Sendable {
         configValue
     }
 
-    /// The services.
+    /// The services, with the App itself.
     public var services: Services {
-        servicesValue
+        var services = servicesValue
+        services.set(self)
+        return services
     }
 
     /// All routes.
@@ -228,11 +246,7 @@ public final class App: Sendable {
 
     /// Stops the background tasks.
     public func shutdown() async {
-        let running = taskLock.withLock {
-            let running = tasks
-            tasks = []
-            return running
-        }
+        let running = tasks.take()
         for task in running {
             task.cancel()
         }
@@ -285,12 +299,35 @@ public final class App: Sendable {
 
     // MARK: Internal
 
+    /// A second App value over the same state and the same task store. It does not cancel the tasks when it is freed.
+    /// The background tasks get it: a running task holds its App for as long as it runs, so a task must not
+    /// hold the app that owns the tasks.
+    func taskView() -> App {
+        App(
+            config: configValue,
+            env: env,
+            options: options,
+            groups: groups,
+            routes: allRoutes,
+            fallback: fallback,
+            views: views,
+            shared: shared,
+            errors: errors,
+            logger: logger,
+            commandFactories: commandFactories,
+            services: servicesValue,
+            tasks: tasks,
+            ownsTasks: false
+        )
+    }
+
     /// Starts the background tasks in order. They are unstructured tasks that the app owns until shutdown.
     func startBackground(_ entries: [BackgroundEntry]) {
+        let view = taskView()
         let started = entries.map { entry in
             Task { [logger] in
                 do {
-                    try await entry.run(self)
+                    try await entry.run(view)
                 } catch is CancellationError {
                     // A normal stop.
                 } catch {
@@ -298,7 +335,7 @@ public final class App: Sendable {
                 }
             }
         }
-        taskLock.withLock { tasks += started }
+        tasks.add(started)
     }
 
     func makeConsole() -> Console {
@@ -356,6 +393,32 @@ public final class App: Sendable {
     private func run(_ middleware: [any Middleware], handler: @escaping Handler, request: Request) async throws -> Response {
         let stack = middleware + [ViewRenderer(engine: views, shared: shared), errors]
         return try await compose(stack, handler)(request)
+    }
+}
+
+/// The background tasks of an app. The lock guards them: boot, shutdown, serve and deinit can run on different threads.
+final class TaskStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Task<Void, Never>] = []
+
+    func add(_ new: [Task<Void, Never>]) {
+        lock.withLock { tasks += new }
+    }
+
+    /// Removes and returns the tasks.
+    func take() -> [Task<Void, Never>] {
+        lock.withLock {
+            let running = tasks
+            tasks = []
+            return running
+        }
+    }
+
+    /// Cancels the tasks. It does not wait for them.
+    func cancelAll() {
+        for task in take() {
+            task.cancel()
+        }
     }
 }
 

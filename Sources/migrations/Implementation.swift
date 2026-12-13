@@ -45,24 +45,37 @@ public struct Migrator: Sendable {
         var done: [String] = []
         for migration in sorted where !ran.contains(migration.name) {
             let name = migration.name
-            let didRun: Bool = try await database.transaction { tx in
-                if dialect == .postgres {
-                    _ = try await tx.rows("SELECT pg_advisory_xact_lock(\(Migrator.lockKey))", [])
-                }
-                // Another process can have run this migration while we waited for the lock.
-                let existing = try await tx.rows("SELECT 1 FROM migrations WHERE migration = ?", [name])
-                if !existing.isEmpty { return false }
-                do {
-                    try await migration.up(Schema(tx))
-                } catch {
-                    throw MigrationError(migration: name, message: String(describing: error))
-                }
-                _ = try await tx.execute("INSERT INTO migrations (migration, batch) VALUES (?, ?)", [name, batch])
-                return true
+            let didRun: Bool
+            do {
+                didRun = try await runOne(migration, name: name, batch: batch, dialect: dialect)
+            } catch let error as MigrationError {
+                // The migrations that committed in this run stay. The error reports them.
+                var error = error
+                error.completed = done
+                throw error
             }
             if didRun { done.append(name) }
         }
         return done
+    }
+
+    /// Runs one migration in its own transaction. Returns false when another process ran it first.
+    private func runOne(_ migration: any Migration, name: String, batch: Int, dialect: SQLDialect) async throws -> Bool {
+        try await database.transaction { tx in
+            if dialect == .postgres {
+                _ = try await tx.rows("SELECT pg_advisory_xact_lock(\(Migrator.lockKey))", [])
+            }
+            // Another process can have run this migration while we waited for the lock.
+            let existing = try await tx.rows("SELECT 1 FROM migrations WHERE migration = ?", [name])
+            if !existing.isEmpty { return false }
+            do {
+                try await migration.up(Schema(tx))
+            } catch {
+                throw MigrationError(migration: name, message: String(describing: error))
+            }
+            _ = try await tx.execute("INSERT INTO migrations (migration, batch) VALUES (?, ?)", [name, batch])
+            return true
+        }
     }
 
     /// The state of every registered migration.

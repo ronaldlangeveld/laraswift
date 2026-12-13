@@ -693,4 +693,25 @@ struct TestShutdownContract {
         // shutdown waits for the background tasks, so the driver has stopped.
         #expect(driver.runStopped)
     }
+
+    @Test("a TestApp that is released without shutdown stops its background tasks")
+    func aReleasedTestAppStopsItsBackgroundTasks() async throws {
+        let driver = CountingDriver(counts: [0])
+        try await bootAndRelease(driver)
+        // The app is freed: its tasks are cancelled and the driver stops, with no shutdown call.
+        for _ in 0..<300 where !driver.runStopped {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(driver.runStopped)
+    }
+
+    /// Boots a TestApp, waits until its driver runs and drops it without shutdown.
+    private func bootAndRelease(_ driver: CountingDriver) async throws {
+        let test = try await bootDB(driver)
+        for _ in 0..<100 where !driver.runStarted {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(driver.runStarted)
+        _ = test.clock
+    }
 }

@@ -97,6 +97,16 @@ extension Query {
         return (" WHERE " + sql, bindings)
     }
 
+    /// The WHERE clause of an UPDATE or DELETE. With a limit, an offset, an order or a join, it selects the rows
+    /// by id with the same SELECT, so that a write changes only the rows that a read returns.
+    func writeWhereClause() -> (sql: String, bindings: [SQLValue]) {
+        guard limitCount != nil || offsetCount != nil || !orders.isEmpty || !joins.isEmpty else {
+            return whereClause()
+        }
+        let inner = selectStatement(list: quote("\(table).id"), includeOrder: true, includeLimit: true)
+        return (" WHERE \(quote("id")) IN (\(inner.sql))", inner.bindings)
+    }
+
     func selectStatement(list: String, includeOrder: Bool, includeLimit: Bool) -> SQLStatement {
         var sql = "SELECT \(list) FROM \(quote(table))"
         for join in joins { sql += " " + join }
@@ -172,7 +182,7 @@ extension Query {
     func adjust(_ column: String, _ sign: String, _ amount: Int) async throws -> Int {
         try ensureValid()
         let name = quote(column)
-        let (whereSQL, whereBindings) = whereClause()
+        let (whereSQL, whereBindings) = writeWhereClause()
         return try await db.execute(
             "UPDATE \(quote(table)) SET \(name) = \(name) \(sign) ?\(whereSQL)",
             [SQLValue.int(amount)] + whereBindings

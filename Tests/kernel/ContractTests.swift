@@ -1199,9 +1199,98 @@ struct ShutdownContract {
 
 @Suite("kernel.bootStep")
 struct BootStepContract {
-    @Test("runs after every check, in registration order, and only when boot has no other problem", .disabled("todo"))
-    func runsAfterEveryCheckInRegistrationOrderAndOnlyWhenBootHasNoOt() async throws {}
+    @Test("runs after every check, in registration order, and only when boot has no other problem")
+    func runsAfterEveryCheckInRegistrationOrderAndOnlyWhenBootHasNoOt() async throws {
+        // Without a problem: the checks first, then the steps in registration order.
+        let events = Recorder<String>()
+        let app = try await bootApp { registrar in
+            registrar.bootStep("one") { _ in
+                events.add("step:one")
+                return []
+            }
+            registrar.check("first") { _ in
+                events.add("check:first")
+                return []
+            }
+            registrar.bootStep("two") { _ in
+                events.add("step:two")
+                return []
+            }
+            registrar.check("second") { _ in
+                events.add("check:second")
+                return []
+            }
+        }
+        await app.shutdown()
+        #expect(events.all == ["check:first", "check:second", "step:one", "step:two"])
 
-    @Test("its problems fail the boot like check problems", .disabled("todo"))
-    func itsProblemsFailTheBootLikeCheckProblems() async throws {}
+        // A check problem, a registration problem or a route problem: no step runs.
+        let ran = Recorder<String>()
+        let step: @Sendable (App) async -> [String] = { _ in
+            ran.add("step")
+            return []
+        }
+        let checkIssues = await bootIssues(makeOptions { registrar in
+            registrar.check("db") { _ in ["broken"] }
+            registrar.bootStep("migrate", step)
+        })
+        #expect(checkIssues == ["db: broken"])
+        let routeIssues = await bootIssues(makeOptions { registrar in
+            registrar.routes { router in
+                _ = router.get("/a") { _ in .text("a") }.name("same")
+                _ = router.get("/b") { _ in .text("b") }.name("same")
+            }
+            registrar.bootStep("migrate", step)
+        })
+        #expect(!routeIssues.isEmpty)
+        let packageIssues = await bootIssues(makeOptions(packages: [FailingPackage()]) { registrar in
+            registrar.bootStep("migrate", step)
+        })
+        #expect(!packageIssues.isEmpty)
+        #expect(ran.all.isEmpty)
+    }
+
+    @Test("its problems fail the boot like check problems")
+    func itsProblemsFailTheBootLikeCheckProblems() async throws {
+        let ran = Recorder<String>()
+        let issues = await bootIssues(makeOptions { registrar in
+            registrar.bootStep("migrate") { _ in
+                ran.add("migrate")
+                return ["cannot run", "second problem"]
+            }
+            registrar.bootStep("later") { _ in
+                ran.add("later")
+                return []
+            }
+        })
+        #expect(issues == ["migrate: cannot run", "migrate: second problem"])
+        // The first failing step stops the later steps.
+        #expect(ran.all == ["migrate"])
+    }
+}
+
+@Suite("kernel.appLifetime")
+struct AppLifetimeContract {
+    /// Boots an app with a background task and drops it without shutdown.
+    private func bootAndRelease(_ events: Recorder<String>) async throws -> WeakApp {
+        let app = try await bootApp { registrar in
+            registrar.background("pool", probeTask("pool", events))
+        }
+        #expect(await waitUntil { events.all.contains("start:pool") })
+        return WeakApp(app)
+    }
+
+    @Test("an app that is not shut down cancels its background tasks when it is freed")
+    func anAppThatIsNotShutDownCancelsItsBackgroundTasksWhenItIsFreed() async throws {
+        let events = Recorder<String>()
+        let weak = try await bootAndRelease(events)
+        #expect(await waitUntil { events.all.contains("cancelled:pool") })
+        #expect(await waitUntil { weak.app == nil })
+    }
+}
+
+/// A weak reference to an app, so that a test can check that the app is freed.
+final class WeakApp: @unchecked Sendable {
+    weak var app: App?
+    init(_ app: App) { self.app = app }
 }
