@@ -1,0 +1,12 @@
+#extend("layouts/app"):
+#export("title"):Users#endexport
+#export("content"):
+<h1>Users</h1>
+#if(lastAdded):<p>You last added #(lastAdded).</p>#endif
+<ul class="users">
+#for(user in users):<li>#(user.name) &lt;#(user.email)&gt; · <a href="#(user.invitation)">invitation</a></li>
+#endfor
+</ul>
+<p><a href="#route("users.create")">Add a user</a></p>
+#endexport
+#endextend

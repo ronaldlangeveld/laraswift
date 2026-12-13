@@ -608,6 +608,11 @@ struct BootContract {
         let configIssues = await bootIssues(Options(app: TestPackage { _ in }, environment: [:], envFile: missingEnvFile()))
         #expect(configIssues == ["APP_KEY is not set. Run key:generate."])
 
+        // A Config problem does not hide the registration and route problems.
+        let mixedIssues = await bootIssues(Options(app: FailingPackage(), environment: [:], envFile: missingEnvFile()))
+        #expect(mixedIssues.contains("APP_KEY is not set. Run key:generate."))
+        #expect(mixedIssues.contains { $0.contains("broken-package") })
+
         // Env file problems.
         let file = try temporaryFile("APP_NAME=\"unterminated\n")
         defer { try? FileManager.default.removeItem(atPath: file) }

@@ -5,6 +5,7 @@
 // Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.
 
 import LaraswiftClock
+import LaraswiftEncryption
 import LaraswiftHttp
 import LaraswiftKernel
 import LaraswiftSession

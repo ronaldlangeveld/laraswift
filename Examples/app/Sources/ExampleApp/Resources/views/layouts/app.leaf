@@ -1,7 +1,24 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>#import("title")</title></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#import("title") · Laraswift Example</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+nav a { margin-right: 1rem; }
+.status { background: #e7f6ec; border: 1px solid #9bd3ae; padding: .5rem .75rem; }
+.error { color: #b00020; margin: .25rem 0 0; }
+label { display: block; margin-top: .75rem; }
+</style>
+</head>
 <body>
+<header>
+<nav><a href="#route("home")">Home</a><a href="#route("users.index")">Users</a><a href="#route("users.create")">New user</a></nav>
+</header>
+<main>
+#if(session("status")):<p class="status" role="status">#session("status")</p>#endif
 #import("content")
+</main>
 </body>
 </html>

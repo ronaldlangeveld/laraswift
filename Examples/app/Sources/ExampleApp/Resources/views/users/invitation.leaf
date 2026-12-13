@@ -1,0 +1,7 @@
+#extend("layouts/app"):
+#export("title"):Invitation#endexport
+#export("content"):
+<h1>Welcome, #(user.name)</h1>
+<p>This invitation link is signed. A changed link gives 403.</p>
+#endexport
+#endextend

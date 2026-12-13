@@ -17,22 +17,25 @@ import Logging
 /// The boot steps of an app.
 enum Boot {
     static func run(_ options: Options) async throws(BootError) -> App {
-        // 1. Env and Config. Later steps need them.
+        // 1. Env and Config. The services need them, but the registrations and the
+        //    routes do not: when Env or Config fails, boot still checks those, so that
+        //    one BootError reports every problem together.
+        var issues: [String] = []
         let process = options.environment ?? ProcessInfo.processInfo.environment
-        let env: Env
+        var env: Env?
         do {
             env = try Env.load(path: options.envFile, process: process)
         } catch {
-            throw BootError(issues: ["\(error.path):\(error.line): \(error.message)"])
+            issues.append("\(error.path):\(error.line): \(error.message)")
         }
-        let config: Config
-        do {
-            config = try Config.load(from: env)
-        } catch {
-            throw BootError(issues: error.issues)
+        var config: Config?
+        if let env {
+            do {
+                config = try Config.load(from: env)
+            } catch {
+                issues += error.issues
+            }
         }
-
-        var issues: [String] = []
 
         // 2. Registrations: framework services first, then packages, then the app.
         let registrar = Registrar()
@@ -63,6 +66,11 @@ enum Boot {
         let routes = web.routes + api.routes + [up]
         registrar.bootRoutes = routes
         registrations = registrar.registrations
+
+        // Without Env and Config, the later steps cannot run.
+        guard let env, let config else {
+            throw BootError(issues: issues)
+        }
 
         // 4. Services, in registration order.
         var services = Services()

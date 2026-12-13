@@ -1,0 +1,4 @@
+#extend("layouts/app"):
+#export("title"):Server Error#endexport
+#export("content"):<h1>#(status) Server Error</h1><p>#(message)</p>#endexport
+#endextend

@@ -1,0 +1,18 @@
+#extend("layouts/app"):
+#export("title"):New user#endexport
+#export("content"):
+<h1>New user</h1>
+<form method="POST" action="#route("users.store")">
+#csrfField()
+<label>Name <input name="name" value="#old("name")"></label>
+#if(error("name")):<p class="error">#error("name")</p>#endif
+<label>Email <input type="email" name="email" value="#old("email")"></label>
+#if(error("email")):<p class="error">#error("email")</p>#endif
+<label>Password <input type="password" name="password"></label>
+#if(error("password")):<p class="error">#error("password")</p>#endif
+<label>Confirm password <input type="password" name="password_confirmation"></label>
+<p><button type="submit">Create user</button></p>
+</form>
+<p><a href="#route("users.index")">Back to users</a></p>
+#endexport
+#endextend

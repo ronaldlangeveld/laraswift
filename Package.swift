@@ -161,7 +161,7 @@ let package = Package(
         ),
         .target(
             name: "LaraswiftTestHarness",
-            dependencies: ["LaraswiftKernel", "LaraswiftHttp", "LaraswiftSession", "LaraswiftViews", "LaraswiftClock"],
+            dependencies: ["LaraswiftKernel", "LaraswiftHttp", "LaraswiftSession", "LaraswiftViews", "LaraswiftClock", "LaraswiftEncryption"],
             path: "Sources/test-harness"
         ),
         .testTarget(

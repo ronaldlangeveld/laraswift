@@ -1,0 +1,8 @@
+#extend("layouts/app"):
+#export("title"):Home#endexport
+#export("content"):
+<h1>Welcome to #(app.name)</h1>
+<p>A small Laraswift app: a users area with a form, a JSON API, signed links and error pages.</p>
+<p><a href="#route("users.index")">See the users</a></p>
+#endexport
+#endextend

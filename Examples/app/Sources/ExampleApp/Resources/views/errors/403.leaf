@@ -1,0 +1,4 @@
+#extend("layouts/app"):
+#export("title"):Forbidden#endexport
+#export("content"):<h1>403 Forbidden</h1><p>#(message)</p>#endexport
+#endextend

@@ -1,4 +1,4 @@
 #extend("layouts/app"):
 #export("title"):Not Found#endexport
-#export("content"):<h1>404 Not Found</h1>#endexport
+#export("content"):<h1>404 Not Found</h1><p>We could not find that page.</p>#endexport
 #endextend

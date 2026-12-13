@@ -89,3 +89,15 @@ Decision: the example app (requirements.md item 12) is not a framework module. I
 Modules: all
 Context: the user said that Laraswift does not have to be an exact 1:1 copy of Laravel.
 Decision: follow Laravel's concepts, names and developer experience, but prefer the Swift way when it is better or simpler. Do not add work only to match a PHP detail (for example PHP's password_needs_rehash result for $2a$ hashes). The wire compatibility that is already built (encrypted payloads, cookies, signed URLs) stays.
+
+## D-010 · 2026-12-13 · Reopen test-harness
+Modules: test-harness
+Context: The harness makes a new APP_KEY for each test app. Without a dependency on encryption it needs its own random-number code, which af verify flags as a side effect. Add dependsOn encryption and use EncryptionKey.generate().
+Decision: contract reopened for change (af reopen); details follow when it is approved again
+
+## D-010 · 2026-12-13 · Fixes at the end of iteration 1
+Modules: kernel, test-harness, leaf-views
+- kernel: when Env or Config fails, boot still runs the registrations and the route checks, so one BootError reports all problems (the contract says so). Only the service step and later steps need Env and Config. The boot flow test found this bug.
+- test-harness: reopened to add dependsOn encryption. The harness makes a new APP_KEY for each test app with EncryptionKey.generate(), and needs no random-number code of its own.
+- test-harness: the harness adds a small private SessionProbe middleware to the web group, so the session asserts can read the session from the store. route:list of a TestApp shows it.
+- leaf-views: allowSideEffects is true, because reading template files is the job of this module.
