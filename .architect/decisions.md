@@ -1,0 +1,86 @@
+# Decision log
+
+Append-only. Every change to an approved contract gets an entry. Newest last.
+
+<!--
+## D-001 · YYYY-MM-DD · <short title>
+Modules: <ids>
+Context: why the change was needed (e.g. discovered during implementation of X)
+Decision: what changed in the blueprint
+Consequences: affected modules / tests to revisit
+-->
+
+## D-001 · 2026-12-13 · Swift language adapter for af
+Modules: (all)
+Context: af has no Swift adapter. Laraswift is a Swift package, so af could not init, scaffold or verify it.
+Decision: a project adapter in `.architect/languages/swift/adapter.ts`, agreed with the user:
+- One SwiftPM target for each module (PascalCase name, kebab-case folder `Sources/<id>`). Test target `<X>Tests` in `Tests/<id>`.
+- `Contract.swift` (generated): types, errors, `<X>Event`, `public protocol <X>API: Sendable`, `<X>Dependencies`.
+- `Implementation.swift` (yours): `make<X>(_ deps:) -> any <X>API` and `Live<X>`, or public library functions.
+- `Fakes.swift` (generated) in the test target: `Fake<X>` with `on<Member>` closures and `fake<X>Dependencies()`. Other test targets import `<X>Tests`. Swift has no Pick, so `uses` is enforced by the fakes at test time.
+- Swift Testing. A pending test has the trait `.disabled("todo")`. Flow tests are in `Tests/flows/FlowTests.swift`.
+- `Package.swift` is generated from the blueprint (targets, test targets, packages from `blueprint.libraries`, product mapping in `config.options.swift`). To own it, change its first line.
+- Typecheck: `swift build --build-tests`. Tests: `swift test`.
+Consequences: proven on a sample blueprint (port, implementation, library, service with `uses`, composition root, flow): scaffold builds, `af verify --run` passes. Swift imports whole modules, so af cannot detect a call to another module's factory from an import. Only the composition root may call factories; review checks this.
+
+## D-002 · 2026-12-13 · LeafKit is the view engine
+Modules: views (to be designed)
+Context: iteration 1 needs plain HTML views before Inertia. The candidates were swift-mustache, Elementary, LeafKit, Stencil and an own Blade-like engine.
+Decision: the user chose LeafKit (`vapor/leaf-kit`) from the start. It has real template files, layouts (`#extend`, `#export`, `#import`) and custom tags for the helpers. It stays behind a `ViewEngine` port, so another engine can be a plug-in package. If LeafKit needs a change, we send a pull request upstream.
+Consequences: the research phase records LeafKit's evidence and checks escaping, custom tags, the `LeafData` conversion and use without Vapor. Inertia is a separate plug-in package (see requirements.md).
+
+## D-003 · 2026-12-13 · Library policy and iteration 1 libraries
+Modules: (all)
+Context: the research phase for iteration 1 (see research.md). hummingbird-auth and LeafKit have fewer than 500 stars.
+Decision: the user removed the star minimum. A library must instead have a commit on its default branch within the last 3 months, and a permissive license. Approved: Hummingbird 2, swift-service-lifecycle, swift-log, swift-crypto (Crypto, CryptoExtras), hummingbird-auth (HummingbirdBcrypt only, with a `$2y$` prefix wrapper) and LeafKit (behind a ViewEngine port). We build the `.env` reader and the console argument parser.
+Rejected: CryptoSwift (pure Swift, license not declared on deps.dev), swift-configuration (no `${VAR}` interpolation, no error collection), swift-argument-parser (static command types do not fit a run-time registry), swift-mustache (the user chose LeafKit, D-002).
+Consequences: `af libs check` cannot see commit dates for Swift repositories. Re-check the 3-month rule with the GitHub API when you run `af libs audit`.
+
+## D-004 · 2026-12-13 · Iteration 1 module map and Swift API shape
+Modules: all iteration 1 modules
+Context: the design phase. Laraswift is a framework: its objects are built at boot from Options and Config, so af's static composition root does not fit.
+Decision (approved by the user):
+- 18 library modules in the layers support, core, http and kernel. The kernel is the run-time composition. The clock, the session store and the view engine are Swift protocols that apps and packages can implement. The kernel does not depend on leaf-views; an umbrella `Laraswift` target sets LeafKit as the default view engine.
+- Handlers receive an explicit `Request`; the app is reached through `request.app` (no task-local or global state).
+- The Swift adapter is extended: an API entry `Type.member` is a method (or `static` function) on a concrete type, with a compile-time check in the contract, and a type can be `opaque` (defined in Implementation.swift).
+- Target names have the prefix `Laraswift` (LaraswiftHttp, LaraswiftConfig, ...), as Hummingbird does.
+- swift-nio is a direct library for NIOThreadPool in the hashing module (last commit 2026-12-11, latest release 2.106.0).
+Consequences: the adapter changes before the specify phase.
+
+## D-005 · 2026-12-13 · Swift adapter: members of types and opaque types
+Modules: (adapter)
+Context: D-004. The af core requires each api name to be a unique identifier, so "Session.put" cannot be a name.
+Decision: the receiver goes into the signature, and the name stays a unique identifier: `"name": "put", "signature": "Session.put(_ key: String, value: String)"`. Also `static Type.member(…)`, `mutating Type.member(…)`, `Type.init(…)`, `var Type.member: T` and `static var Type.member: T`. Only library modules may use these forms. A type definition `opaque struct|final class|class|actor|enum[: conformances]` is defined in Implementation.swift; the scaffold writes its skeleton once. The contract checks each member with a typed function reference or key path. Generic, mutating, consuming, inout, `some` and actor members are listed in the contract but not checked. The target prefix comes from `config.options.swift.targetPrefix`.
+Consequences: tested on a sample: the scaffold builds, `af verify --run` passes, and a wrong argument label or a non-public type fails the build.
+
+## D-006 · 2026-12-13 · Core layer contracts
+Modules: config, http, session, validation, views, leaf-views, routing, urls (and the adapter)
+Context: the specify phase for the core layer.
+Decision:
+- `apple/swift-http-types` 1.8.0 is a direct library (last commit 2026-12-10). LaraswiftHttp re-exports HTTPTypes (adapter option `reexports`). Reason: Hummingbird also defines `Request`, `Response` and `HTTPError`; modules that import Hummingbird only for the HTTP types would get name clashes. Only the kernel and the test harness import Hummingbird.
+- `Request` and `Response` are value types. Middleware changes a copy and passes it to `next`. Typed attributes carry the session and other middleware state. `onFinish` callbacks are shared by all copies of a request.
+- `JSONValue` is the one value type for input, session data, flash data and view data.
+- Views render late: `Response.view(name, data)` attaches a `ViewPayload`, and the `ViewRenderer` middleware renders it. Reasons: tests can assert the view name and data; error pages use the same path; a later Inertia package can attach its own payload in the same way.
+- Session stores use a token: the id for the memory store, the encrypted record for the cookie store. The stores need no HTTP types.
+- Validation rules use field paths ("email", "items.*.name"), not KeyPaths. Reason: Laravel rules check the raw input before decoding (required, confirmed, nullable). This changes requirements.md item 7.
+- Added dependencies: session → http (JSONValue, Request.session); views → session (view context); leaf-views → http; urls → http.
+- Adapter additions: settable properties (`var T.x: V { get set }`), free functions with the name in the signature (overloads such as `abort`), `@escaping` closure fields in structs, and variadic parameters listed but not checked.
+Consequences: the support and core scaffolds build, and `af verify --run` passes in a scratch copy.
+
+## D-007 · 2026-12-13 · http and kernel layer contracts, umbrella module, flows
+Modules: middleware, web-middleware, error-handling, console, kernel, test-harness, laraswift (new), leaf-views, views
+Decision:
+- A new module `laraswift` (kernel layer) is the umbrella target `Laraswift`. It re-exports all framework modules, so an app needs only `import Laraswift`, and its `run(_:)` sets LeafKit as the default view engine. The test harness is a second product, `LaraswiftTestHarness`.
+- An app is a `Package` too: `Options(app: MyApp(), packages: [...])`. Packages and the app use the same `Registrar` hooks; package hooks run first. Requirement 11 needs this.
+- `HandleErrors` renders error views itself (errors.<status>, errors.4xx/5xx, then a built-in page), so error pages work outside the view middleware and never fail.
+- The CSRF check accepts `Sec-Fetch-Site: same-origin` first, then the token (as Laravel for Go does). The cookie format is Laravel's v2 prefix, so Laravel can read our cookies.
+- `key:generate` runs before boot, so it works without APP_KEY.
+- Test asserts throw `TestFailure` (tests are throwing tests), so the harness does not link the Testing module into a library target.
+- leaf-views takes several template folders (app first, then package folders).
+- Adapter: `internalProducts` keeps Hummingbird and other implementation libraries out of the generated files. Reason: Hummingbird's `Router`, `Request` and `Response` clash with ours.
+- web-middleware depends on clock (session expiry).
+Consequences: all 19 modules and 9 flows scaffold, build and pass `af verify --run` in a scratch copy (270 stubs, 405 test todos).
+
+## D-008 · 2026-12-13 · Example app targets
+Modules: (package layout)
+Decision: the example app (requirements.md item 12) is not a framework module. It lives in Examples/app as a library target `ExampleApp` (the app Package and its views as SwiftPM resources) and an executable target `example`. The FlowTests target depends on ExampleApp and LaraswiftTestHarness (adapter option `flowDependencies`).

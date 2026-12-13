@@ -1,0 +1,3509 @@
+{
+  "$schema": "./blueprint.schema.json",
+  "version": 1,
+  "project": {
+    "name": "laraswift",
+    "summary": "A Swift port of Laravel for Go on Hummingbird 2"
+  },
+  "config": {
+    "language": "swift",
+    "srcRoot": "Sources",
+    "testFramework": "swift-testing",
+    "importExtension": "",
+    "layers": [
+      "support",
+      "core",
+      "http",
+      "kernel"
+    ],
+    "allowSameLayerDeps": true,
+    "commands": {
+      "typecheck": "swift build --build-tests",
+      "test": "swift test"
+    },
+    "libraryPolicy": {
+      "minStars": 0,
+      "maxMonthsSinceRelease": 3
+    },
+    "options": {
+      "swift": {
+        "targetPrefix": "Laraswift",
+        "platforms": [
+          ".macOS(.v14)"
+        ],
+        "products": {
+          "Hummingbird": "github.com/hummingbird-project/hummingbird",
+          "HummingbirdTesting": "github.com/hummingbird-project/hummingbird",
+          "ServiceLifecycle": "github.com/swift-server/swift-service-lifecycle",
+          "Logging": "github.com/apple/swift-log",
+          "Crypto": "github.com/apple/swift-crypto",
+          "CryptoExtras": "github.com/apple/swift-crypto",
+          "HummingbirdBcrypt": "github.com/hummingbird-project/hummingbird-auth",
+          "LeafKit": "github.com/vapor/leaf-kit",
+          "NIOPosix": "github.com/apple/swift-nio",
+          "HTTPTypes": "github.com/apple/swift-http-types",
+          "NIOCore": "github.com/apple/swift-nio"
+        },
+        "testProducts": [
+          "HummingbirdTesting"
+        ],
+        "reexports": {
+          "http": [
+            "HTTPTypes"
+          ],
+          "laraswift": [
+            "LaraswiftEnv",
+            "LaraswiftClock",
+            "LaraswiftEncryption",
+            "LaraswiftHashing",
+            "LaraswiftConfig",
+            "LaraswiftHttp",
+            "LaraswiftSession",
+            "LaraswiftValidation",
+            "LaraswiftViews",
+            "LaraswiftLeafViews",
+            "LaraswiftRouting",
+            "LaraswiftUrls",
+            "LaraswiftMiddleware",
+            "LaraswiftWebMiddleware",
+            "LaraswiftErrorHandling",
+            "LaraswiftConsole",
+            "LaraswiftKernel"
+          ]
+        },
+        "extraProducts": [
+          ".library(name: \"Laraswift\", targets: [\"Laraswift\"])",
+          ".library(name: \"LaraswiftTestHarness\", targets: [\"LaraswiftTestHarness\"])"
+        ],
+        "internalProducts": [
+          "Hummingbird",
+          "ServiceLifecycle",
+          "NIOCore",
+          "NIOPosix",
+          "LeafKit",
+          "Crypto",
+          "CryptoExtras",
+          "HummingbirdBcrypt"
+        ],
+        "extraTargets": [
+          ".target(name: \"ExampleApp\", dependencies: [\"Laraswift\"], path: \"Examples/app/Sources/ExampleApp\", resources: [.copy(\"Resources/views\")])",
+          ".executableTarget(name: \"example\", dependencies: [\"ExampleApp\"], path: \"Examples/app/Sources/example\")"
+        ],
+        "flowDependencies": [
+          "ExampleApp",
+          "LaraswiftTestHarness"
+        ]
+      }
+    }
+  },
+  "modules": [
+    {
+      "id": "env",
+      "layer": "support",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Reads the process environment and .env files (quoting, ${VAR} interpolation) into an Env value with typed getters that reject invalid values.",
+      "dependsOn": [],
+      "notes": "Lowest layer: reading the process environment and files is allowed here.",
+      "types": [
+        {
+          "name": "Env",
+          "definition": "opaque struct: Equatable",
+          "doc": "The environment values of one app: the .env file values with the process environment on top."
+        },
+        {
+          "name": "EnvFileError",
+          "definition": "struct: Error, Equatable { path: String, line: Int, message: String }",
+          "doc": "A line in a .env file that cannot be parsed."
+        },
+        {
+          "name": "EnvValueError",
+          "definition": "struct: Error, Equatable { key: String, value: String, expected: String }",
+          "doc": "An environment value that does not have the expected type."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeEnv",
+          "signature": "Env.init(_ values: [String: String])",
+          "doc": "Makes an Env from fixed values (for tests).",
+          "behaviors": [
+            "string(_:) returns each given value unchanged"
+          ]
+        },
+        {
+          "name": "parse",
+          "signature": "static Env.parse(_ contents: String, path: String, process: [String: String]) throws(EnvFileError) -> Env",
+          "doc": "Parses the contents of a .env file and puts the process environment on top.",
+          "behaviors": [
+            "reads KEY=VALUE lines, skips blank lines and lines that start with #, and accepts an optional export prefix",
+            "trims unquoted values and ends them at \" #\"; double-quoted values decode \\n, \\t, \\\" and \\\\; single-quoted values stay literal",
+            "replaces ${NAME} in unquoted and double-quoted values with an earlier .env value or a process value, and with an empty string when NAME is unknown",
+            "uses the process value when a key is in the process environment and in the file",
+            "rejects a line without = or with an unterminated quote with EnvFileError that gives the path and the line number"
+          ],
+          "throws": [
+            "EnvFileError"
+          ]
+        },
+        {
+          "name": "load",
+          "signature": "static Env.load(path: String, process: [String: String]) throws(EnvFileError) -> Env",
+          "doc": "Reads and parses the .env file at path.",
+          "behaviors": [
+            "gives the same result as parse(_:path:process:) with the file contents",
+            "returns only the process values when the file does not exist"
+          ],
+          "throws": [
+            "EnvFileError"
+          ]
+        },
+        {
+          "name": "string",
+          "signature": "Env.string(_ key: String) -> String?",
+          "doc": "Returns the value of key as text.",
+          "behaviors": [
+            "returns nil for a missing key and for the values null and (null)",
+            "returns an empty string for the values empty and (empty)"
+          ]
+        },
+        {
+          "name": "int",
+          "signature": "Env.int(_ key: String) throws(EnvValueError) -> Int?",
+          "doc": "Returns the value of key as an integer.",
+          "behaviors": [
+            "returns nil for a missing or empty key",
+            "rejects a value that is not a whole number with EnvValueError (expected: \"integer\")"
+          ],
+          "throws": [
+            "EnvValueError"
+          ]
+        },
+        {
+          "name": "bool",
+          "signature": "Env.bool(_ key: String) throws(EnvValueError) -> Bool?",
+          "doc": "Returns the value of key as a Boolean.",
+          "behaviors": [
+            "returns true for true, (true), 1, yes and on, and false for false, (false), 0, no and off, with any letter case",
+            "returns nil for a missing or empty key",
+            "rejects other values with EnvValueError (expected: \"boolean\")"
+          ],
+          "throws": [
+            "EnvValueError"
+          ]
+        },
+        {
+          "name": "list",
+          "signature": "Env.list(_ key: String) -> [String]?",
+          "doc": "Returns the value of key as a comma-separated list.",
+          "behaviors": [
+            "splits on commas, trims each item and drops empty items",
+            "returns nil for a missing key"
+          ]
+        }
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "66e2cefaa683"
+    },
+    {
+      "id": "clock",
+      "layer": "support",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Gives the current time through a WallClock protocol, with a system clock and a test clock.",
+      "dependsOn": [],
+      "types": [
+        {
+          "name": "WallClock",
+          "definition": "protocol { func now() -> Date }",
+          "doc": "A source of the current wall-clock time. Inject it; do not call Date() in framework code."
+        },
+        {
+          "name": "SystemClock",
+          "definition": "opaque struct: WallClock",
+          "doc": "The real wall clock."
+        },
+        {
+          "name": "TestClock",
+          "definition": "opaque final class: WallClock",
+          "doc": "A clock that tests can set and move."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeSystemClock",
+          "signature": "SystemClock.init()",
+          "doc": "Makes the real clock.",
+          "behaviors": [
+            "now() is never earlier than the time before the call"
+          ]
+        },
+        {
+          "name": "systemNow",
+          "signature": "SystemClock.now() -> Date",
+          "doc": "Returns the current system time.",
+          "behaviors": [
+            "two calls in sequence never go back in time on a stable system clock"
+          ]
+        },
+        {
+          "name": "makeTestClock",
+          "signature": "TestClock.init(_ start: Date)",
+          "doc": "Makes a test clock that starts at start.",
+          "behaviors": [
+            "now() returns start until the clock is changed"
+          ]
+        },
+        {
+          "name": "testNow",
+          "signature": "TestClock.now() -> Date",
+          "doc": "Returns the time of the test clock.",
+          "behaviors": [
+            "returns the same time on each call until the clock is changed"
+          ]
+        },
+        {
+          "name": "advance",
+          "signature": "TestClock.advance(by seconds: TimeInterval)",
+          "doc": "Moves the test clock forward.",
+          "behaviors": [
+            "moves now() forward by seconds",
+            "moves now() back when seconds is negative"
+          ]
+        },
+        {
+          "name": "travel",
+          "signature": "TestClock.travel(to date: Date)",
+          "doc": "Sets the test clock to a time.",
+          "behaviors": [
+            "now() returns date after the call"
+          ]
+        }
+      ],
+      "invariants": [
+        "TestClock is safe to read and change from many tasks at the same time."
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "7c09ebc0b5c3"
+    },
+    {
+      "id": "encryption",
+      "layer": "support",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Encrypts and decrypts Laravel-compatible payloads (AES-256-CBC + HMAC, AES-256-GCM, APP_KEY with previous keys), signs values with HMAC, and makes secure random bytes.",
+      "dependsOn": [],
+      "packages": [
+        "github.com/apple/swift-crypto"
+      ],
+      "types": [
+        {
+          "name": "EncryptionKey",
+          "definition": "opaque struct: Equatable",
+          "doc": "A 32-byte key, as in APP_KEY."
+        },
+        {
+          "name": "Cipher",
+          "definition": "enum: String, CaseIterable { aes256CBC = \"AES-256-CBC\", aes256GCM = \"AES-256-GCM\" }",
+          "doc": "The ciphers Laravel supports for a 32-byte key. The raw value is the Laravel config name."
+        },
+        {
+          "name": "Encrypter",
+          "definition": "opaque struct",
+          "doc": "Encrypts and decrypts Laravel payloads with a current key and previous keys."
+        }
+      ],
+      "errors": [
+        {
+          "name": "InvalidKeyError",
+          "doc": "The encryption key must be 32 bytes, as \"base64:<32 bytes>\" or as 32 characters."
+        },
+        {
+          "name": "DecryptError",
+          "doc": "The payload is invalid or its MAC is invalid."
+        }
+      ],
+      "api": [
+        {
+          "name": "parseKey",
+          "signature": "static EncryptionKey.parse(_ text: String) throws(InvalidKeyError) -> EncryptionKey",
+          "doc": "Reads a key in the APP_KEY format.",
+          "behaviors": [
+            "accepts \"base64:\" followed by the base64 of exactly 32 bytes",
+            "accepts a plain text of exactly 32 bytes",
+            "rejects an empty text, invalid base64 and any other length with InvalidKeyError"
+          ],
+          "throws": [
+            "InvalidKeyError"
+          ]
+        },
+        {
+          "name": "generateKey",
+          "signature": "static EncryptionKey.generate() -> EncryptionKey",
+          "doc": "Makes a new random key.",
+          "behaviors": [
+            "two generated keys are different",
+            "the text of a generated key parses back to the same key"
+          ]
+        },
+        {
+          "name": "keyText",
+          "signature": "var EncryptionKey.text: String",
+          "doc": "The key in the APP_KEY format.",
+          "behaviors": [
+            "returns \"base64:\" followed by the base64 of the 32 key bytes"
+          ]
+        },
+        {
+          "name": "keyBytes",
+          "signature": "var EncryptionKey.bytes: [UInt8]",
+          "doc": "The 32 raw key bytes.",
+          "behaviors": [
+            "returns exactly 32 bytes"
+          ]
+        },
+        {
+          "name": "makeEncrypter",
+          "signature": "Encrypter.init(key: EncryptionKey, cipher: Cipher, previousKeys: [EncryptionKey])",
+          "doc": "Makes an encrypter that encrypts with key and decrypts with key or a previous key.",
+          "behaviors": [
+            "allKeys returns key first, then previousKeys in the given order"
+          ]
+        },
+        {
+          "name": "allKeys",
+          "signature": "var Encrypter.allKeys: [EncryptionKey]",
+          "doc": "The current key, then the previous keys.",
+          "behaviors": [
+            "returns the current key first"
+          ]
+        },
+        {
+          "name": "encryptString",
+          "signature": "Encrypter.encryptString(_ value: String) -> String",
+          "doc": "Encrypts a string into a Laravel payload.",
+          "behaviors": [
+            "returns the base64 of a JSON object with the keys iv, value, mac and tag, as Laravel encryptString does",
+            "with AES-256-CBC, mac is the hex HMAC-SHA256 of iv followed by value, and tag is empty",
+            "with AES-256-GCM, tag holds the base64 authentication tag, and mac is empty",
+            "uses a new random IV on each call, so the same value gives a different payload"
+          ]
+        },
+        {
+          "name": "decryptString",
+          "signature": "Encrypter.decryptString(_ payload: String) throws(DecryptError) -> String",
+          "doc": "Decrypts a Laravel payload into a string.",
+          "behaviors": [
+            "returns the value of a payload that Laravel encryptString made with the same key and cipher",
+            "decrypts a payload made with a previous key",
+            "rejects a payload with a changed value, iv, mac or tag with DecryptError",
+            "rejects text that is not base64 JSON with the keys iv and value with DecryptError"
+          ],
+          "throws": [
+            "DecryptError"
+          ]
+        },
+        {
+          "name": "hmacSHA256",
+          "signature": "(_ message: String, key: [UInt8]) -> String",
+          "doc": "Signs a message with HMAC-SHA256.",
+          "behaviors": [
+            "returns the lowercase hex digest, the same as PHP hash_hmac('sha256', message, key)"
+          ]
+        },
+        {
+          "name": "hmacSHA1",
+          "signature": "(_ message: String, key: [UInt8]) -> String",
+          "doc": "Signs a message with HMAC-SHA1.",
+          "behaviors": [
+            "returns the lowercase hex digest, the same as PHP hash_hmac('sha1', message, key)"
+          ]
+        },
+        {
+          "name": "randomString",
+          "signature": "(length: Int) -> String",
+          "doc": "Makes a random string from a secure source, as Str::random does.",
+          "behaviors": [
+            "returns exactly length characters from A-Z, a-z and 0-9",
+            "returns an empty string when length is 0 or less"
+          ]
+        },
+        {
+          "name": "constantTimeEquals",
+          "signature": "(_ a: String, _ b: String) -> Bool",
+          "doc": "Compares two secrets in a time that does not depend on where they differ.",
+          "behaviors": [
+            "returns true only when a and b have the same bytes"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "One cohesive Laravel-compatible crypto surface (keys, payloads, HMAC, secure random) that cookies, sessions, CSRF and signed URLs use together."
+      },
+      "invariants": [
+        "A payload that encryptString makes decrypts with decryptString to the same string, for both ciphers."
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "7589c2ad5e3e"
+    },
+    {
+      "id": "hashing",
+      "layer": "support",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Hashes and checks passwords with bcrypt in Laravel's $2y$ format, off the cooperative thread pool.",
+      "dependsOn": [],
+      "packages": [
+        "github.com/apple/swift-nio",
+        "github.com/hummingbird-project/hummingbird-auth"
+      ],
+      "types": [
+        {
+          "name": "BcryptHasher",
+          "definition": "opaque struct",
+          "doc": "Hashes passwords with bcrypt in the format of PHP password_hash."
+        }
+      ],
+      "errors": [
+        {
+          "name": "InvalidRoundsError",
+          "doc": "The bcrypt rounds must be between 4 and 31."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeHasher",
+          "signature": "BcryptHasher.init(rounds: Int) throws(InvalidRoundsError)",
+          "doc": "Makes a hasher with a cost factor.",
+          "behaviors": [
+            "accepts rounds from 4 to 31",
+            "rejects other rounds with InvalidRoundsError"
+          ],
+          "throws": [
+            "InvalidRoundsError"
+          ]
+        },
+        {
+          "name": "make",
+          "signature": "BcryptHasher.make(_ password: String) async -> String",
+          "doc": "Hashes a password.",
+          "behaviors": [
+            "returns a hash that starts with $2y$ and the configured rounds, as Laravel Hash::make does",
+            "returns a different hash for the same password on each call"
+          ]
+        },
+        {
+          "name": "check",
+          "signature": "BcryptHasher.check(_ password: String, against hash: String) async -> Bool",
+          "doc": "Checks a password against a hash.",
+          "behaviors": [
+            "returns true for the password of a hash that Laravel or PHP password_hash made",
+            "accepts hashes that start with $2y$, $2a$ and $2b$",
+            "returns false for a wrong password, and false (not an error) for a hash that is not bcrypt"
+          ]
+        },
+        {
+          "name": "needsRehash",
+          "signature": "BcryptHasher.needsRehash(_ hash: String) -> Bool",
+          "doc": "Tells if a hash must be made again with the current settings.",
+          "behaviors": [
+            "returns true when the rounds in hash differ from the configured rounds or when hash is not bcrypt"
+          ]
+        }
+      ],
+      "invariants": [
+        "make and check run bcrypt on NIOThreadPool, never on a thread of the Swift cooperative pool."
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "a780dad886bb"
+    },
+    {
+      "id": "config",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Builds the typed, read-only Config (app, server, session, view, log) from an Env and reports every invalid value.",
+      "dependsOn": [
+        "env",
+        "encryption"
+      ],
+      "types": [
+        {
+          "name": "AppConfig",
+          "definition": "struct: Equatable { name: String = \"Laraswift\", environment: String = \"production\", debug: Bool = false, url: String = \"http://localhost\", key: EncryptionKey, previousKeys: [EncryptionKey] = [], cipher: Cipher = .aes256CBC }",
+          "doc": "APP_NAME, APP_ENV, APP_DEBUG, APP_URL, APP_KEY, APP_PREVIOUS_KEYS, APP_CIPHER."
+        },
+        {
+          "name": "ServerConfig",
+          "definition": "struct: Equatable { host: String = \"127.0.0.1\", port: Int = 8000, maxBodySize: Int = 2_097_152, trustedProxies: [String] = [], trustedHosts: [String] = [] }",
+          "doc": "SERVER_HOST, SERVER_PORT, SERVER_MAX_BODY_SIZE, TRUSTED_PROXIES, TRUSTED_HOSTS."
+        },
+        {
+          "name": "SessionDriver",
+          "definition": "enum: String { cookie, memory }",
+          "doc": "SESSION_DRIVER."
+        },
+        {
+          "name": "SessionConfig",
+          "definition": "struct: Equatable { driver: SessionDriver = .cookie, lifetime: Int = 120, expireOnClose: Bool = false, cookie: String = \"laraswift_session\", path: String = \"/\", domain: String? = nil, secure: Bool? = nil, httpOnly: Bool = true, sameSite: String = \"lax\" }",
+          "doc": "SESSION_DRIVER, SESSION_LIFETIME (minutes), SESSION_EXPIRE_ON_CLOSE, SESSION_COOKIE, SESSION_PATH, SESSION_DOMAIN, SESSION_SECURE_COOKIE, SESSION_HTTP_ONLY, SESSION_SAME_SITE."
+        },
+        {
+          "name": "CorsConfig",
+          "definition": "struct: Equatable { paths: [String] = [\"api/*\"], allowedOrigins: [String] = [\"*\"], allowedMethods: [String] = [\"*\"], allowedHeaders: [String] = [\"*\"], exposedHeaders: [String] = [], maxAge: Int = 0, supportsCredentials: Bool = false }",
+          "doc": "The defaults of Laravel config/cors.php. CORS_ALLOWED_ORIGINS, CORS_SUPPORTS_CREDENTIALS."
+        },
+        {
+          "name": "ViewConfig",
+          "definition": "struct: Equatable { path: String = \"Resources/views\", cache: Bool = true }",
+          "doc": "VIEW_PATH, VIEW_CACHE (default: not APP_DEBUG)."
+        },
+        {
+          "name": "LogConfig",
+          "definition": "struct: Equatable { level: String = \"debug\" }",
+          "doc": "LOG_LEVEL: trace, debug, info, notice, warning, error or critical."
+        },
+        {
+          "name": "HashingConfig",
+          "definition": "struct: Equatable { rounds: Int = 12 }",
+          "doc": "BCRYPT_ROUNDS."
+        },
+        {
+          "name": "Config",
+          "definition": "struct: Equatable { app: AppConfig, server: ServerConfig = ServerConfig(), session: SessionConfig = SessionConfig(), cors: CorsConfig = CorsConfig(), view: ViewConfig = ViewConfig(), log: LogConfig = LogConfig(), hashing: HashingConfig = HashingConfig() }",
+          "doc": "The typed, read-only configuration of one app."
+        },
+        {
+          "name": "ConfigError",
+          "definition": "struct: Error, Equatable { issues: [String] }",
+          "doc": "All invalid configuration values, one message for each."
+        }
+      ],
+      "api": [
+        {
+          "name": "load",
+          "signature": "static Config.load(from env: Env) throws(ConfigError) -> Config",
+          "doc": "Builds the Config from an Env.",
+          "behaviors": [
+            "uses the default of each field when its key is missing or empty",
+            "reads every key before it fails, and reports each invalid value in ConfigError.issues with the key name",
+            "reports a missing APP_KEY with the issue \"APP_KEY is not set. Run key:generate.\"",
+            "rejects an unknown APP_CIPHER, SESSION_DRIVER, SESSION_SAME_SITE or LOG_LEVEL, a port outside 1-65535 and BCRYPT_ROUNDS outside 4-31",
+            "sets SessionConfig.cookie from APP_NAME as Laravel does (\"My App\" gives \"my_app_session\") when SESSION_COOKIE is missing, and ViewConfig.cache to not debug when VIEW_CACHE is missing"
+          ],
+          "throws": [
+            "ConfigError"
+          ]
+        }
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "d4ee38779001"
+    },
+    {
+      "id": "http",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Defines the Request and Response values, response helpers, HTTP errors (abort), the Middleware protocol and typed input binding over Hummingbird.",
+      "dependsOn": [],
+      "packages": [
+        "github.com/apple/swift-http-types"
+      ],
+      "notes": "Handlers receive an explicit Request; the app and its services are reached through the request (request.services), not through task-local or global state. Module.swift re-exports HTTPTypes (@_exported import HTTPTypes), so other modules get HTTPRequest, HTTPResponse and HTTPFields without importing Hummingbird, whose Request and Response names clash with ours.",
+      "types": [
+        {
+          "name": "JSONValue",
+          "definition": "enum: Codable, Equatable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral, ExpressibleByNilLiteral { null, bool(Bool), int(Int), double(Double), string(String), array([JSONValue]), object([String: JSONValue]) }",
+          "doc": "A JSON-like value: request input, session data, flash data and view data."
+        },
+        {
+          "name": "Services",
+          "definition": "opaque struct",
+          "doc": "A registry of services keyed by their type. The kernel fills it at boot; it does not change after boot."
+        },
+        {
+          "name": "Cookie",
+          "definition": "struct: Equatable { name: String, value: String, expires: Date? = nil, maxAge: Int? = nil, path: String = \"/\", domain: String? = nil, secure: Bool = false, httpOnly: Bool = true, sameSite: SameSite? = .lax }",
+          "doc": "A cookie to send with a response."
+        },
+        {
+          "name": "SameSite",
+          "definition": "enum: String { lax = \"Lax\", strict = \"Strict\", none = \"None\" }",
+          "doc": "The SameSite attribute of a cookie."
+        },
+        {
+          "name": "Request",
+          "definition": "opaque struct",
+          "doc": "An HTTP request with its parsed input, route parameters, cookies, services and typed attributes."
+        },
+        {
+          "name": "Response",
+          "definition": "opaque struct",
+          "doc": "An HTTP response with its queued cookies, flash data and typed attributes."
+        },
+        {
+          "name": "HTTPError",
+          "definition": "struct: Error, Equatable { status: HTTPResponse.Status, message: String = \"\", headers: HTTPFields = [:] }",
+          "doc": "An error with an HTTP status. An empty message means the reason phrase of the status."
+        },
+        {
+          "name": "Handler",
+          "definition": "@Sendable (Request) async throws -> Response",
+          "doc": "A route handler."
+        },
+        {
+          "name": "Next",
+          "definition": "@Sendable (Request) async throws -> Response",
+          "doc": "The rest of the middleware chain."
+        },
+        {
+          "name": "Middleware",
+          "definition": "protocol { func handle(_ request: Request, next: Next) async throws -> Response }",
+          "doc": "Code that runs before and after the next handler."
+        }
+      ],
+      "api": [
+        {
+          "name": "jsonStringLiteral",
+          "signature": "JSONValue.init(stringLiteral value: String)",
+          "doc": "A string literal.",
+          "behaviors": [
+            "builds the matching JSONValue case"
+          ]
+        },
+        {
+          "name": "jsonIntegerLiteral",
+          "signature": "JSONValue.init(integerLiteral value: Int)",
+          "doc": "An integer literal.",
+          "behaviors": [
+            "builds the matching JSONValue case"
+          ]
+        },
+        {
+          "name": "jsonFloatLiteral",
+          "signature": "JSONValue.init(floatLiteral value: Double)",
+          "doc": "A floating-point literal.",
+          "behaviors": [
+            "builds the matching JSONValue case"
+          ]
+        },
+        {
+          "name": "jsonBooleanLiteral",
+          "signature": "JSONValue.init(booleanLiteral value: Bool)",
+          "doc": "A Boolean literal.",
+          "behaviors": [
+            "builds the matching JSONValue case"
+          ]
+        },
+        {
+          "name": "jsonArrayLiteral",
+          "signature": "JSONValue.init(arrayLiteral elements: JSONValue...)",
+          "doc": "An array literal.",
+          "behaviors": [
+            "builds the matching JSONValue case"
+          ]
+        },
+        {
+          "name": "jsonDictionaryLiteral",
+          "signature": "JSONValue.init(dictionaryLiteral elements: (String, JSONValue)...)",
+          "doc": "A dictionary literal.",
+          "behaviors": [
+            "builds an object; a later duplicate key wins"
+          ]
+        },
+        {
+          "name": "jsonNilLiteral",
+          "signature": "JSONValue.init(nilLiteral: ())",
+          "doc": "The nil literal.",
+          "behaviors": [
+            "builds null"
+          ]
+        },
+        {
+          "name": "jsonDecode",
+          "signature": "JSONValue.init(from decoder: any Decoder) throws",
+          "doc": "Decodes any JSON.",
+          "behaviors": [
+            "decodes whole numbers as int and other numbers as double"
+          ]
+        },
+        {
+          "name": "jsonEncode",
+          "signature": "JSONValue.encode(to encoder: any Encoder) throws",
+          "doc": "Encodes as plain JSON.",
+          "behaviors": [
+            "encodes each case as the plain JSON value, with no case names"
+          ]
+        },
+        {
+          "name": "jsonAt",
+          "signature": "JSONValue.at(_ path: String) -> JSONValue?",
+          "doc": "Finds a nested value by a dot path.",
+          "behaviors": [
+            "follows object keys and array indexes (\"items.0.name\")",
+            "returns nil when a part of the path is missing"
+          ]
+        },
+        {
+          "name": "jsonText",
+          "signature": "var JSONValue.stringValue: String?",
+          "doc": "The value as text.",
+          "behaviors": [
+            "returns the text of string, int, double and bool values, and nil for null, array and object"
+          ]
+        },
+        {
+          "name": "makeServices",
+          "signature": "Services.init()",
+          "doc": "An empty registry.",
+          "behaviors": [
+            "get returns nil for every type"
+          ]
+        },
+        {
+          "name": "servicesSet",
+          "signature": "mutating Services.set<T: Sendable>(_ service: T)",
+          "doc": "Registers a service under its static type.",
+          "behaviors": [
+            "replaces an earlier service of the same type"
+          ]
+        },
+        {
+          "name": "servicesGet",
+          "signature": "Services.get<T: Sendable>(_ type: T.Type) -> T?",
+          "doc": "Finds a service.",
+          "behaviors": [
+            "returns the service registered for exactly this type, or nil"
+          ]
+        },
+        {
+          "name": "servicesRequire",
+          "signature": "Services.require<T: Sendable>(_ type: T.Type) -> T",
+          "doc": "Finds a service that must exist.",
+          "behaviors": [
+            "returns the service registered for this type",
+            "stops the program with a message that names the type when it is missing (a programming error)"
+          ]
+        },
+        {
+          "name": "makeRequest",
+          "signature": "Request.init(method: HTTPRequest.Method, uri: String, headers: HTTPFields, body: [UInt8], services: Services)",
+          "doc": "Builds a request and parses its input.",
+          "behaviors": [
+            "splits uri into path and query string, and takes host from the Host header and scheme \"http\"",
+            "parses the query string and an application/x-www-form-urlencoded body with PHP rules (a[b]=1, a[]=x) into strings",
+            "parses an application/json body; input is the query values with the body values on top",
+            "parses the Cookie header into cookies",
+            "leaves input as the query values when the body is not JSON or a form"
+          ]
+        },
+        {
+          "name": "method",
+          "signature": "var Request.method: HTTPRequest.Method { get set }",
+          "doc": "The HTTP method (middleware can change it).",
+          "behaviors": [
+            "returns the method given at init until it is set"
+          ]
+        },
+        {
+          "name": "scheme",
+          "signature": "var Request.scheme: String { get set }",
+          "doc": "\"http\" or \"https\".",
+          "behaviors": [
+            "returns \"http\" until it is set"
+          ]
+        },
+        {
+          "name": "host",
+          "signature": "var Request.host: String { get set }",
+          "doc": "The host name with an optional port.",
+          "behaviors": [
+            "returns the Host header value until it is set"
+          ]
+        },
+        {
+          "name": "remoteAddress",
+          "signature": "var Request.remoteAddress: String? { get set }",
+          "doc": "The client IP address.",
+          "behaviors": [
+            "returns nil until it is set"
+          ]
+        },
+        {
+          "name": "path",
+          "signature": "var Request.path: String",
+          "doc": "The path without the query string.",
+          "behaviors": [
+            "always starts with /"
+          ]
+        },
+        {
+          "name": "uri",
+          "signature": "var Request.uri: String",
+          "doc": "The path and the query string.",
+          "behaviors": [
+            "returns the uri given at init"
+          ]
+        },
+        {
+          "name": "fullURL",
+          "signature": "var Request.fullURL: String",
+          "doc": "The absolute URL.",
+          "behaviors": [
+            "returns scheme://host followed by uri"
+          ]
+        },
+        {
+          "name": "headers",
+          "signature": "var Request.headers: HTTPFields { get set }",
+          "doc": "The request headers.",
+          "behaviors": [
+            "returns the headers given at init until they are set"
+          ]
+        },
+        {
+          "name": "header",
+          "signature": "Request.header(_ name: String) -> String?",
+          "doc": "One header value.",
+          "behaviors": [
+            "matches the name with any letter case",
+            "returns the first value when there are several, and nil when there is none"
+          ]
+        },
+        {
+          "name": "body",
+          "signature": "var Request.body: [UInt8]",
+          "doc": "The raw body bytes.",
+          "behaviors": [
+            "returns the body given at init"
+          ]
+        },
+        {
+          "name": "input",
+          "signature": "var Request.input: JSONValue { get set }",
+          "doc": "All input: query values with body values on top.",
+          "behaviors": [
+            "is always an object"
+          ]
+        },
+        {
+          "name": "inputValue",
+          "signature": "Request.input(_ key: String) -> JSONValue?",
+          "doc": "One input value by a dot path.",
+          "behaviors": [
+            "returns the nested value for \"user.name\"",
+            "returns nil for a missing key"
+          ]
+        },
+        {
+          "name": "inputString",
+          "signature": "Request.string(_ key: String) -> String?",
+          "doc": "One input value as text.",
+          "behaviors": [
+            "returns the stringValue of the input value at key"
+          ]
+        },
+        {
+          "name": "decode",
+          "signature": "Request.decode<T: Decodable>(_ type: T.Type) throws(HTTPError) -> T",
+          "doc": "Binds the input to a Decodable type.",
+          "behaviors": [
+            "decodes the input object into T",
+            "decodes form strings into Int, Double and Bool fields (\"42\", \"4.5\", \"1\", \"on\")",
+            "fails with HTTPError 400 when the input does not match T"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        },
+        {
+          "name": "parameters",
+          "signature": "var Request.parameters: [String: String] { get set }",
+          "doc": "The route parameters.",
+          "behaviors": [
+            "is empty until the router sets it"
+          ]
+        },
+        {
+          "name": "parameter",
+          "signature": "Request.parameter(_ name: String) -> String?",
+          "doc": "One route parameter.",
+          "behaviors": [
+            "returns the decoded value of {name} in the matched route, or nil"
+          ]
+        },
+        {
+          "name": "cookies",
+          "signature": "var Request.cookies: [String: String] { get set }",
+          "doc": "The request cookies (decrypted by the web middleware).",
+          "behaviors": [
+            "returns the parsed Cookie header until set"
+          ]
+        },
+        {
+          "name": "cookie",
+          "signature": "Request.cookie(_ name: String) -> String?",
+          "doc": "One cookie value.",
+          "behaviors": [
+            "returns nil for a missing cookie"
+          ]
+        },
+        {
+          "name": "expectsJSON",
+          "signature": "var Request.expectsJSON: Bool",
+          "doc": "Tells if the client wants JSON, as Laravel expectsJson does.",
+          "behaviors": [
+            "is true when the first Accept type contains /json or +json",
+            "is true when X-Requested-With is XMLHttpRequest, X-PJAX is not set and Accept is missing or */*",
+            "is false otherwise"
+          ]
+        },
+        {
+          "name": "services",
+          "signature": "var Request.services: Services",
+          "doc": "The app services.",
+          "behaviors": [
+            "returns the services given at init"
+          ]
+        },
+        {
+          "name": "attribute",
+          "signature": "Request.attribute<T: Sendable>(_ type: T.Type) -> T?",
+          "doc": "A typed value that middleware attached.",
+          "behaviors": [
+            "returns the last value set for T, or nil"
+          ]
+        },
+        {
+          "name": "setAttribute",
+          "signature": "mutating Request.setAttribute<T: Sendable>(_ value: T)",
+          "doc": "Attaches a typed value for the handlers after this point.",
+          "behaviors": [
+            "replaces an earlier value of the same type"
+          ]
+        },
+        {
+          "name": "onFinish",
+          "signature": "Request.onFinish(_ callback: @escaping @Sendable () async -> Void)",
+          "doc": "Runs code after the response is sent.",
+          "behaviors": [
+            "callbacks registered on any copy of the request run, in order of registration, when finish() is called"
+          ]
+        },
+        {
+          "name": "finish",
+          "signature": "Request.finish() async",
+          "doc": "Runs the onFinish callbacks.",
+          "behaviors": [
+            "runs each callback once; a second call does nothing"
+          ]
+        },
+        {
+          "name": "makeResponse",
+          "signature": "Response.init(status: HTTPResponse.Status, headers: HTTPFields, body: [UInt8])",
+          "doc": "Builds a response.",
+          "behaviors": [
+            "has no cookies, flash data or attributes"
+          ]
+        },
+        {
+          "name": "status",
+          "signature": "var Response.status: HTTPResponse.Status",
+          "doc": "The status.",
+          "behaviors": [
+            "returns the status given at init or by withStatus"
+          ]
+        },
+        {
+          "name": "responseHeaders",
+          "signature": "var Response.headers: HTTPFields",
+          "doc": "The headers.",
+          "behaviors": [
+            "returns the headers given at init and by withHeader"
+          ]
+        },
+        {
+          "name": "responseBody",
+          "signature": "var Response.body: [UInt8]",
+          "doc": "The body bytes.",
+          "behaviors": [
+            "returns the body given at init or by withBody"
+          ]
+        },
+        {
+          "name": "text",
+          "signature": "static Response.text(_ text: String) -> Response",
+          "doc": "A plain text response.",
+          "behaviors": [
+            "has status 200 and Content-Type text/plain; charset=utf-8"
+          ]
+        },
+        {
+          "name": "html",
+          "signature": "static Response.html(_ html: String) -> Response",
+          "doc": "An HTML response.",
+          "behaviors": [
+            "has status 200 and Content-Type text/html; charset=utf-8"
+          ]
+        },
+        {
+          "name": "json",
+          "signature": "static Response.json<T: Encodable>(_ value: T) throws -> Response",
+          "doc": "A JSON response.",
+          "behaviors": [
+            "has status 200 and Content-Type application/json",
+            "encodes dates as ISO 8601"
+          ]
+        },
+        {
+          "name": "created",
+          "signature": "static Response.created<T: Encodable>(_ value: T) throws -> Response",
+          "doc": "A JSON response for a new resource.",
+          "behaviors": [
+            "is json(value) with status 201"
+          ]
+        },
+        {
+          "name": "noContent",
+          "signature": "static Response.noContent() -> Response",
+          "doc": "An empty response.",
+          "behaviors": [
+            "has status 204 and an empty body"
+          ]
+        },
+        {
+          "name": "redirect",
+          "signature": "static Response.redirect(to location: String) -> Response",
+          "doc": "A redirect.",
+          "behaviors": [
+            "has status 302 and the Location header"
+          ]
+        },
+        {
+          "name": "back",
+          "signature": "static Response.back(from request: Request) -> Response",
+          "doc": "A redirect to the previous page.",
+          "behaviors": [
+            "redirects to the Referer header, or to / when it is missing"
+          ]
+        },
+        {
+          "name": "withStatus",
+          "signature": "Response.withStatus(_ status: HTTPResponse.Status) -> Response",
+          "doc": "A copy with another status.",
+          "behaviors": [
+            "keeps all other parts"
+          ]
+        },
+        {
+          "name": "withHeader",
+          "signature": "Response.withHeader(_ name: String, _ value: String) -> Response",
+          "doc": "A copy with a header set.",
+          "behaviors": [
+            "replaces the existing values of that header"
+          ]
+        },
+        {
+          "name": "withBody",
+          "signature": "Response.withBody(_ body: [UInt8], contentType: String) -> Response",
+          "doc": "A copy with another body.",
+          "behaviors": [
+            "sets the body and Content-Type"
+          ]
+        },
+        {
+          "name": "withCookie",
+          "signature": "Response.withCookie(_ cookie: Cookie) -> Response",
+          "doc": "A copy that queues a cookie.",
+          "behaviors": [
+            "replaces a queued cookie with the same name"
+          ]
+        },
+        {
+          "name": "with",
+          "signature": "Response.with(_ key: String, _ value: JSONValue) -> Response",
+          "doc": "A copy that flashes a value to the session.",
+          "behaviors": [
+            "adds key to flash; the web middleware puts it in the session"
+          ]
+        },
+        {
+          "name": "responseCookies",
+          "signature": "var Response.cookies: [Cookie]",
+          "doc": "The queued cookies.",
+          "behaviors": [
+            "returns them in the order they were queued"
+          ]
+        },
+        {
+          "name": "flash",
+          "signature": "var Response.flash: [String: JSONValue]",
+          "doc": "The values to flash.",
+          "behaviors": [
+            "is empty unless with(_:_:) was used"
+          ]
+        },
+        {
+          "name": "withAttribute",
+          "signature": "Response.withAttribute<T: Sendable>(_ value: T) -> Response",
+          "doc": "A copy with a typed value attached (for example a view to render).",
+          "behaviors": [
+            "replaces an earlier value of the same type"
+          ]
+        },
+        {
+          "name": "responseAttribute",
+          "signature": "Response.attribute<T: Sendable>(_ type: T.Type) -> T?",
+          "doc": "A typed value that is attached.",
+          "behaviors": [
+            "returns nil when none is attached"
+          ]
+        },
+        {
+          "name": "withoutAttribute",
+          "signature": "Response.withoutAttribute<T: Sendable>(_ type: T.Type) -> Response",
+          "doc": "A copy without the typed value.",
+          "behaviors": [
+            "attribute(T.self) is nil on the copy"
+          ]
+        },
+        {
+          "name": "cookieHeader",
+          "signature": "var Cookie.headerValue: String",
+          "doc": "The Set-Cookie header value.",
+          "behaviors": [
+            "writes name=value with Path, Domain, Expires, Max-Age, Secure, HttpOnly and SameSite when set",
+            "percent-encodes the value"
+          ]
+        },
+        {
+          "name": "forgetCookie",
+          "signature": "static Cookie.forget(_ name: String) -> Cookie",
+          "doc": "A cookie that deletes name in the browser.",
+          "behaviors": [
+            "has an empty value and an expiry date in the past"
+          ]
+        },
+        {
+          "name": "abort",
+          "signature": "abort(_ status: HTTPResponse.Status) throws(HTTPError) -> Never",
+          "doc": "Stops the request with a status, as Laravel abort().",
+          "behaviors": [
+            "throws HTTPError with the status and an empty message"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        },
+        {
+          "name": "abortWithMessage",
+          "signature": "abort(_ status: HTTPResponse.Status, _ message: String) throws(HTTPError) -> Never",
+          "doc": "Stops the request with a status and a message.",
+          "behaviors": [
+            "throws HTTPError with the status and message"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "The Request and Response values are the core Laravel HTTP surface; every member is used by handlers or middleware, and splitting them would split one concept."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "fc81bb2112ba"
+    },
+    {
+      "id": "session",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Keeps the session state (dot-path values, flash, old input, error bags, CSRF token) and stores it through a SessionStore protocol with memory and encrypted-cookie stores.",
+      "dependsOn": [
+        "encryption",
+        "clock",
+        "http"
+      ],
+      "types": [
+        {
+          "name": "SessionRecord",
+          "definition": "struct: Equatable { id: String, data: [String: JSONValue], expiresAt: Date }",
+          "doc": "The stored state of one session."
+        },
+        {
+          "name": "SessionStore",
+          "definition": "protocol { func read(_ token: String) async throws -> SessionRecord?; func write(_ record: SessionRecord) async throws -> String; func destroy(_ token: String) async throws }",
+          "doc": "Keeps session records. The token is the session cookie value: the id for a server store, the encrypted record for the cookie store."
+        },
+        {
+          "name": "Session",
+          "definition": "opaque final class",
+          "doc": "The session of one request. All copies of a request share it."
+        },
+        {
+          "name": "MemorySessionStore",
+          "definition": "opaque actor: SessionStore",
+          "doc": "Keeps sessions in memory (tests and single-process development)."
+        },
+        {
+          "name": "CookieSessionStore",
+          "definition": "opaque struct: SessionStore",
+          "doc": "Keeps the whole session, encrypted, in the session cookie."
+        }
+      ],
+      "errors": [
+        {
+          "name": "SessionTooLargeError",
+          "doc": "The session is larger than the 4096-byte cookie limit."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeSession",
+          "signature": "Session.init(record: SessionRecord?)",
+          "doc": "Starts a session from a stored record, or a new one.",
+          "behaviors": [
+            "with nil, makes a new 40-character id and empty data",
+            "with a record, keeps its id and data"
+          ]
+        },
+        {
+          "name": "id",
+          "signature": "var Session.id: String",
+          "doc": "The session id.",
+          "behaviors": [
+            "is 40 letters and digits for a new session"
+          ]
+        },
+        {
+          "name": "all",
+          "signature": "var Session.all: [String: JSONValue]",
+          "doc": "All data without the framework keys.",
+          "behaviors": [
+            "leaves out _token, _flash, _old_input and errors"
+          ]
+        },
+        {
+          "name": "get",
+          "signature": "Session.get(_ key: String) -> JSONValue?",
+          "doc": "A value by a dot path.",
+          "behaviors": [
+            "returns nil for a missing key"
+          ]
+        },
+        {
+          "name": "put",
+          "signature": "Session.put(_ key: String, _ value: JSONValue)",
+          "doc": "Stores a value by a dot path.",
+          "behaviors": [
+            "makes the parent objects of a dot path when they are missing"
+          ]
+        },
+        {
+          "name": "forget",
+          "signature": "Session.forget(_ key: String)",
+          "doc": "Removes a value.",
+          "behaviors": [
+            "does nothing for a missing key"
+          ]
+        },
+        {
+          "name": "pull",
+          "signature": "Session.pull(_ key: String) -> JSONValue?",
+          "doc": "Returns and removes a value.",
+          "behaviors": [
+            "get returns nil for key after the call"
+          ]
+        },
+        {
+          "name": "flash",
+          "signature": "Session.flash(_ key: String, _ value: JSONValue)",
+          "doc": "Stores a value for this request and the next request only.",
+          "behaviors": [
+            "the value is in the next request and is gone in the request after it"
+          ]
+        },
+        {
+          "name": "flashInput",
+          "signature": "Session.flashInput(_ input: JSONValue)",
+          "doc": "Flashes the request input for old().",
+          "behaviors": [
+            "old returns these values in the next request"
+          ]
+        },
+        {
+          "name": "old",
+          "signature": "Session.old(_ key: String) -> JSONValue?",
+          "doc": "Old input from the previous request, by a dot path.",
+          "behaviors": [
+            "returns nil when no input was flashed"
+          ]
+        },
+        {
+          "name": "flashErrors",
+          "signature": "Session.flashErrors(_ errors: [String: [String]], bag: String)",
+          "doc": "Flashes validation errors in a named bag.",
+          "behaviors": [
+            "errors(bag:) returns them in the next request"
+          ]
+        },
+        {
+          "name": "errors",
+          "signature": "Session.errors(bag: String) -> [String: [String]]",
+          "doc": "The flashed errors of a bag.",
+          "behaviors": [
+            "returns an empty dictionary when there are none"
+          ]
+        },
+        {
+          "name": "token",
+          "signature": "var Session.token: String",
+          "doc": "The CSRF token.",
+          "behaviors": [
+            "makes and stores a 40-character token the first time",
+            "returns the same token until regenerateToken"
+          ]
+        },
+        {
+          "name": "regenerateToken",
+          "signature": "Session.regenerateToken()",
+          "doc": "Makes a new CSRF token.",
+          "behaviors": [
+            "token returns a different value after the call"
+          ]
+        },
+        {
+          "name": "record",
+          "signature": "Session.record(expiresAt: Date) -> SessionRecord",
+          "doc": "Ends the request: ages the flash data and returns the record to store.",
+          "behaviors": [
+            "removes the flash data of the previous request and keeps the flash data of this request for the next one",
+            "returns the id, the data and expiresAt"
+          ]
+        },
+        {
+          "name": "requestSession",
+          "signature": "var Request.session: Session",
+          "doc": "The session that the web middleware started.",
+          "behaviors": [
+            "returns the Session attached as a request attribute",
+            "stops the program with a message to add the web middleware when there is none (a programming error)"
+          ]
+        },
+        {
+          "name": "makeMemoryStore",
+          "signature": "MemorySessionStore.init(clock: any WallClock)",
+          "doc": "An empty memory store.",
+          "behaviors": [
+            "read returns nil for any token"
+          ]
+        },
+        {
+          "name": "memoryRead",
+          "signature": "MemorySessionStore.read(_ token: String) async throws -> SessionRecord?",
+          "doc": "Reads a session by id.",
+          "behaviors": [
+            "returns the record written for the id",
+            "returns nil when the record has expired by clock.now()"
+          ]
+        },
+        {
+          "name": "memoryWrite",
+          "signature": "MemorySessionStore.write(_ record: SessionRecord) async throws -> String",
+          "doc": "Stores a record.",
+          "behaviors": [
+            "returns the record id as the token"
+          ]
+        },
+        {
+          "name": "memoryDestroy",
+          "signature": "MemorySessionStore.destroy(_ token: String) async throws",
+          "doc": "Removes a session.",
+          "behaviors": [
+            "read returns nil for the token after the call"
+          ]
+        },
+        {
+          "name": "makeCookieStore",
+          "signature": "CookieSessionStore.init(encrypter: Encrypter, clock: any WallClock)",
+          "doc": "A store that keeps sessions in the cookie.",
+          "behaviors": [
+            "uses the encrypter for every token"
+          ]
+        },
+        {
+          "name": "cookieRead",
+          "signature": "CookieSessionStore.read(_ token: String) async throws -> SessionRecord?",
+          "doc": "Decrypts a session from a cookie value.",
+          "behaviors": [
+            "returns the record that write encoded",
+            "returns nil for a token that does not decrypt, and for an expired record"
+          ]
+        },
+        {
+          "name": "cookieWrite",
+          "signature": "CookieSessionStore.write(_ record: SessionRecord) async throws -> String",
+          "doc": "Encrypts a session into a cookie value.",
+          "behaviors": [
+            "returns an encrypted token",
+            "rejects a token longer than 4096 bytes with SessionTooLargeError"
+          ],
+          "throws": [
+            "SessionTooLargeError"
+          ]
+        },
+        {
+          "name": "cookieDestroy",
+          "signature": "CookieSessionStore.destroy(_ token: String) async throws",
+          "doc": "Does nothing: the middleware removes the cookie.",
+          "behaviors": [
+            "does not fail"
+          ]
+        }
+      ],
+      "invariants": [
+        "Session is safe to read and change from many tasks at the same time."
+      ],
+      "acknowledge": {
+        "api-size": "Laravel's session surface (data, flash, old input, errors, CSRF token) plus the two stores that the session config selects."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "eeaca0476e47"
+    },
+    {
+      "id": "validation",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Validates request input against Laravel-style rules for each field and returns field-keyed error messages.",
+      "dependsOn": [
+        "http"
+      ],
+      "types": [
+        {
+          "name": "Rule",
+          "definition": "opaque struct",
+          "doc": "One validation rule with its message."
+        },
+        {
+          "name": "Validatable",
+          "definition": "protocol: Decodable { static var rules: [String: [Rule]] { get } }",
+          "doc": "Input that has validation rules, keyed by field path (\"email\", \"address.city\", \"items.*.name\")."
+        },
+        {
+          "name": "ValidationError",
+          "definition": "struct: Error, Equatable { errors: [String: [String]] }",
+          "doc": "The messages for each failed field."
+        }
+      ],
+      "api": [
+        {
+          "name": "validate",
+          "signature": "validate(_ input: JSONValue, rules: [String: [Rule]]) -> [String: [String]]",
+          "doc": "Checks input against rules.",
+          "behaviors": [
+            "returns an empty dictionary when every rule passes",
+            "returns the failed messages for each field, in rule order",
+            "applies a rule for \"items.*.name\" to each element and reports the field as \"items.0.name\"",
+            "skips the other rules of a field that is missing unless the field has required or accepted",
+            "uses Laravel's English messages and the field name with _ and . as spaces (\"The first name field is required.\")"
+          ]
+        },
+        {
+          "name": "validateRequest",
+          "signature": "Request.validate<T: Validatable>(_ type: T.Type) throws -> T",
+          "doc": "Validates the request input, then decodes it.",
+          "behaviors": [
+            "throws ValidationError with all messages when a rule fails",
+            "returns the decoded T when all rules pass"
+          ],
+          "throws": [
+            "ValidationError"
+          ]
+        },
+        {
+          "name": "required",
+          "signature": "static var Rule.required: Rule",
+          "doc": "The field must be present and not empty.",
+          "behaviors": [
+            "fails for a missing value, null, an empty or blank string and an empty array"
+          ]
+        },
+        {
+          "name": "nullable",
+          "signature": "static var Rule.nullable: Rule",
+          "doc": "The field may be null.",
+          "behaviors": [
+            "skips the other rules when the value is null or an empty string"
+          ]
+        },
+        {
+          "name": "sometimes",
+          "signature": "static var Rule.sometimes: Rule",
+          "doc": "Checks the field only when it is present.",
+          "behaviors": [
+            "skips all rules when the field is missing, also required"
+          ]
+        },
+        {
+          "name": "string",
+          "signature": "static var Rule.string: Rule",
+          "doc": "The value must be text.",
+          "behaviors": [
+            "fails for numbers, Booleans, arrays and objects in JSON input"
+          ]
+        },
+        {
+          "name": "integer",
+          "signature": "static var Rule.integer: Rule",
+          "doc": "The value must be a whole number.",
+          "behaviors": [
+            "passes for an int and for a string such as \"42\" or \"-3\""
+          ]
+        },
+        {
+          "name": "numeric",
+          "signature": "static var Rule.numeric: Rule",
+          "doc": "The value must be a number.",
+          "behaviors": [
+            "passes for int, double and numeric strings such as \"4.5\""
+          ]
+        },
+        {
+          "name": "boolean",
+          "signature": "static var Rule.boolean: Rule",
+          "doc": "The value must be a Boolean.",
+          "behaviors": [
+            "passes for true, false, 1, 0, \"1\", \"0\", \"true\" and \"false\""
+          ]
+        },
+        {
+          "name": "array",
+          "signature": "static var Rule.array: Rule",
+          "doc": "The value must be an array or an object.",
+          "behaviors": [
+            "fails for scalar values"
+          ]
+        },
+        {
+          "name": "email",
+          "signature": "static var Rule.email: Rule",
+          "doc": "The value must be an email address.",
+          "behaviors": [
+            "passes for name@example.com and fails for text without one @ and a domain"
+          ]
+        },
+        {
+          "name": "url",
+          "signature": "static var Rule.url: Rule",
+          "doc": "The value must be an http or https URL.",
+          "behaviors": [
+            "fails for text without a scheme and host"
+          ]
+        },
+        {
+          "name": "uuid",
+          "signature": "static var Rule.uuid: Rule",
+          "doc": "The value must be a UUID.",
+          "behaviors": [
+            "passes for the 8-4-4-4-12 hex form in any letter case"
+          ]
+        },
+        {
+          "name": "accepted",
+          "signature": "static var Rule.accepted: Rule",
+          "doc": "The value must be yes, on, 1 or true.",
+          "behaviors": [
+            "fails for a missing field"
+          ]
+        },
+        {
+          "name": "confirmed",
+          "signature": "static var Rule.confirmed: Rule",
+          "doc": "The field must equal <field>_confirmation.",
+          "behaviors": [
+            "fails when the confirmation field is missing or different"
+          ]
+        },
+        {
+          "name": "min",
+          "signature": "static Rule.min(_ value: Double) -> Rule",
+          "doc": "A lower size limit.",
+          "behaviors": [
+            "compares characters for text, the value for numbers when the field has integer or numeric, and the count for arrays"
+          ]
+        },
+        {
+          "name": "max",
+          "signature": "static Rule.max(_ value: Double) -> Rule",
+          "doc": "An upper size limit.",
+          "behaviors": [
+            "uses the same size as min"
+          ]
+        },
+        {
+          "name": "between",
+          "signature": "static Rule.between(_ min: Double, _ max: Double) -> Rule",
+          "doc": "A size range (inclusive).",
+          "behaviors": [
+            "uses the same size as min"
+          ]
+        },
+        {
+          "name": "oneOf",
+          "signature": "static Rule.oneOf(_ values: [String]) -> Rule",
+          "doc": "The value must be one of values (Laravel in).",
+          "behaviors": [
+            "compares the stringValue of the input"
+          ]
+        },
+        {
+          "name": "regex",
+          "signature": "static Rule.regex(_ pattern: String) -> Rule",
+          "doc": "The value must match a regular expression.",
+          "behaviors": [
+            "fails for values that are not text"
+          ]
+        },
+        {
+          "name": "same",
+          "signature": "static Rule.same(_ field: String) -> Rule",
+          "doc": "The value must equal another field.",
+          "behaviors": [
+            "fails when the other field is different or missing"
+          ]
+        },
+        {
+          "name": "custom",
+          "signature": "static Rule.custom(_ message: String, _ check: @escaping @Sendable (JSONValue) -> Bool) -> Rule",
+          "doc": "An app-defined rule.",
+          "behaviors": [
+            "fails with message (\":attribute\" is replaced) when check returns false"
+          ]
+        },
+        {
+          "name": "withMessage",
+          "signature": "Rule.message(_ text: String) -> Rule",
+          "doc": "A copy of the rule with another message.",
+          "behaviors": [
+            "replaces :attribute with the field name"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "Most entries are the rule constructors that Laravel apps use; they are one vocabulary."
+      },
+      "notes": "Rules use field paths, not KeyPaths: Laravel rules check the raw input before decoding (required, confirmed and nullable look at input that the decoded type does not keep). Changed from requirements.md item 7.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "d4f3442cccaf"
+    },
+    {
+      "id": "views",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Defines the ViewEngine protocol, the view context (shared data, old input, errors, CSRF token) and the Response.view payload.",
+      "dependsOn": [
+        "http",
+        "session"
+      ],
+      "types": [
+        {
+          "name": "ViewPayload",
+          "definition": "struct: Equatable { name: String, data: [String: JSONValue] }",
+          "doc": "A view to render, attached to a response."
+        },
+        {
+          "name": "ViewContext",
+          "definition": "struct: Equatable { data: [String: JSONValue] = [:], csrfToken: String? = nil, errors: [String: [String]] = [:], old: JSONValue = .null, session: [String: JSONValue] = [:] }",
+          "doc": "Everything a template and its helpers can see."
+        },
+        {
+          "name": "ViewOutput",
+          "definition": "enum: Equatable { value(JSONValue), html(String) }",
+          "doc": "A helper result: a value (escaped when printed) or trusted HTML (not escaped)."
+        },
+        {
+          "name": "ViewHelper",
+          "definition": "@Sendable (_ arguments: [JSONValue], _ context: ViewContext) throws -> ViewOutput",
+          "doc": "A template function, for example csrfField() or route(\"users.index\")."
+        },
+        {
+          "name": "ViewEngine",
+          "definition": "protocol { func render(_ name: String, context: ViewContext) async throws -> String }",
+          "doc": "Renders a dot-named view to HTML."
+        },
+        {
+          "name": "ViewNotFoundError",
+          "definition": "struct: Error, Equatable { name: String }",
+          "doc": "No template has this view name."
+        },
+        {
+          "name": "ViewRenderer",
+          "definition": "opaque struct: Middleware",
+          "doc": "Middleware that renders the view payload of a response."
+        }
+      ],
+      "api": [
+        {
+          "name": "view",
+          "signature": "static Response.view<T: Encodable>(_ name: String, _ data: T) throws -> Response",
+          "doc": "A response that renders a view with data.",
+          "behaviors": [
+            "attaches ViewPayload(name, data as an object) and has status 200",
+            "throws when data does not encode to a JSON object"
+          ]
+        },
+        {
+          "name": "viewNamed",
+          "signature": "static Response.view(_ name: String) -> Response",
+          "doc": "A response that renders a view without data.",
+          "behaviors": [
+            "attaches ViewPayload(name, [:])"
+          ]
+        },
+        {
+          "name": "viewPayload",
+          "signature": "var Response.viewPayload: ViewPayload?",
+          "doc": "The view to render.",
+          "behaviors": [
+            "returns nil for a response without a view"
+          ]
+        },
+        {
+          "name": "share",
+          "signature": "mutating Request.share(_ key: String, _ value: JSONValue)",
+          "doc": "Shares a value with all views of this request.",
+          "behaviors": [
+            "sharedViewData contains key after the call"
+          ]
+        },
+        {
+          "name": "sharedViewData",
+          "signature": "var Request.sharedViewData: [String: JSONValue]",
+          "doc": "The values shared for this request.",
+          "behaviors": [
+            "is empty until share is called"
+          ]
+        },
+        {
+          "name": "makeViewContext",
+          "signature": "makeViewContext(for request: Request, data: [String: JSONValue]) -> ViewContext",
+          "doc": "Builds the context of a view for a request.",
+          "behaviors": [
+            "merges the shared data of the request under data (data wins)",
+            "sets csrfToken, the default error bag, the old input and the session data when the request has a session",
+            "leaves those parts empty when the request has no session"
+          ]
+        },
+        {
+          "name": "makeRenderer",
+          "signature": "ViewRenderer.init(engine: any ViewEngine, shared: [String: JSONValue])",
+          "doc": "A renderer with app-wide shared data.",
+          "behaviors": [
+            "uses shared under the request data"
+          ]
+        },
+        {
+          "name": "render",
+          "signature": "ViewRenderer.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Renders the view of the response from next.",
+          "behaviors": [
+            "replaces the body of a response with a view payload by the rendered HTML with Content-Type text/html; charset=utf-8, keeps status, headers and cookies, and keeps the payload attached for tests",
+            "returns other responses unchanged",
+            "passes ViewNotFoundError from the engine to the caller"
+          ],
+          "throws": [
+            "ViewNotFoundError"
+          ]
+        },
+        {
+          "name": "standardViewHelpers",
+          "signature": "standardViewHelpers() -> [String: ViewHelper]",
+          "doc": "The built-in helpers.",
+          "behaviors": [
+            "csrfField() returns html <input type=\"hidden\" name=\"_token\" value=\"\u2026\"> and csrfToken() returns the token",
+            "method(\"PUT\") returns html <input type=\"hidden\" name=\"_method\" value=\"PUT\">",
+            "old(\"name\") and old(\"name\", default) return the old input value or the default",
+            "error(\"email\") returns the first error message or null, and errors(\"email\") returns all messages of the field",
+            "session(\"status\") returns the session value or null"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "The view response, shared data, context, renderer and helpers are one feature; each has one caller in the request path."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "753953b987d3"
+    },
+    {
+      "id": "leaf-views",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Renders views with LeafKit and provides the Leaf tags for the view helpers (csrfField, old, error, errors, route, url, session).",
+      "dependsOn": [
+        "views",
+        "http"
+      ],
+      "packages": [
+        "github.com/vapor/leaf-kit",
+        "github.com/apple/swift-nio"
+      ],
+      "types": [
+        {
+          "name": "LeafViewEngine",
+          "definition": "opaque final class: ViewEngine",
+          "doc": "Renders .leaf templates from a folder with LeafKit."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeLeafEngine",
+          "signature": "LeafViewEngine.init(directories: [String], cache: Bool, helpers: [String: ViewHelper])",
+          "doc": "An engine for one or more template folders (the app folder first, then package folders).",
+          "behaviors": [
+            "registers each helper as a Leaf tag with the same name",
+            "looks for a view in each directory in order and uses the first match"
+          ]
+        },
+        {
+          "name": "leafRender",
+          "signature": "LeafViewEngine.render(_ name: String, context: ViewContext) async throws -> String",
+          "doc": "Renders a view.",
+          "behaviors": [
+            "maps \"users.index\" to <directory>/users/index.leaf",
+            "escapes #(value) output, and does not escape the html output of a helper",
+            "supports layouts and partials with #extend, #export and #import",
+            "reads the file again on each render when cache is false",
+            "fails with ViewNotFoundError for a missing template"
+          ],
+          "throws": [
+            "ViewNotFoundError"
+          ]
+        }
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "bccb82d97c63"
+    },
+    {
+      "id": "routing",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Builds the route table with a Laravel-style router: verbs, {param} paths, groups (prefix, name, middleware, without, where), named routes and the fallback route.",
+      "dependsOn": [
+        "http"
+      ],
+      "types": [
+        {
+          "name": "Route",
+          "definition": "struct: Sendable { method: HTTPRequest.Method, path: String, name: String?, group: String, middleware: [any Middleware], excluded: [ObjectIdentifier], wheres: [String: String], handler: @escaping Handler }",
+          "doc": "A resolved route: full path, full name, group middleware name, route middleware, excluded middleware types and parameter patterns."
+        },
+        {
+          "name": "RouteGroup",
+          "definition": "struct: Sendable { prefix: String = \"\", name: String = \"\", middleware: [any Middleware] = [], without: [ObjectIdentifier] = [], wheres: [String: String] = [:] }",
+          "doc": "Shared attributes of a group of routes. without holds ObjectIdentifier(SomeMiddleware.self)."
+        },
+        {
+          "name": "Router",
+          "definition": "opaque final class",
+          "doc": "Collects routes at boot."
+        },
+        {
+          "name": "RouteHandle",
+          "definition": "opaque final class",
+          "doc": "Changes one registered route (name, middleware, without, patterns)."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeRouter",
+          "signature": "Router.init(group: String, prefix: String)",
+          "doc": "A router for a middleware group (\"web\" or \"api\").",
+          "behaviors": [
+            "every route gets group and the path prefix"
+          ]
+        },
+        {
+          "name": "get",
+          "signature": "Router.get(_ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a GET route.",
+          "behaviors": [
+            "adds a GET route with the group prefix and attributes"
+          ]
+        },
+        {
+          "name": "post",
+          "signature": "Router.post(_ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a POST route.",
+          "behaviors": [
+            "adds a POST route with the group prefix and attributes"
+          ]
+        },
+        {
+          "name": "put",
+          "signature": "Router.put(_ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a PUT route.",
+          "behaviors": [
+            "adds a PUT route with the group prefix and attributes"
+          ]
+        },
+        {
+          "name": "patch",
+          "signature": "Router.patch(_ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a PATCH route.",
+          "behaviors": [
+            "adds a PATCH route with the group prefix and attributes"
+          ]
+        },
+        {
+          "name": "delete",
+          "signature": "Router.delete(_ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a DELETE route.",
+          "behaviors": [
+            "adds a DELETE route with the group prefix and attributes"
+          ]
+        },
+        {
+          "name": "match",
+          "signature": "Router.match(_ methods: [HTTPRequest.Method], _ path: String, _ handler: @escaping Handler) -> RouteHandle",
+          "doc": "Registers a route for several methods.",
+          "behaviors": [
+            "adds one route for each method",
+            "a get route also answers HEAD"
+          ]
+        },
+        {
+          "name": "group",
+          "signature": "Router.group(_ attributes: RouteGroup, _ body: (Router) -> Void)",
+          "doc": "Registers routes with shared attributes.",
+          "behaviors": [
+            "joins nested prefixes with one / between them",
+            "joins nested name prefixes (\"admin.\" + \"users.\" + \"index\")",
+            "adds group middleware before route middleware and merges without and wheres"
+          ]
+        },
+        {
+          "name": "fallback",
+          "signature": "Router.fallback(_ handler: @escaping Handler)",
+          "doc": "Sets the handler for unmatched requests.",
+          "behaviors": [
+            "replaces an earlier fallback"
+          ]
+        },
+        {
+          "name": "routes",
+          "signature": "var Router.routes: [Route]",
+          "doc": "The resolved routes.",
+          "behaviors": [
+            "returns routes in the order of registration"
+          ]
+        },
+        {
+          "name": "fallbackHandler",
+          "signature": "var Router.fallbackHandler: Handler?",
+          "doc": "The fallback handler.",
+          "behaviors": [
+            "is nil until fallback is called"
+          ]
+        },
+        {
+          "name": "problems",
+          "signature": "Router.problems() -> [String]",
+          "doc": "Finds route definition errors for the startup check.",
+          "behaviors": [
+            "reports a name that two routes use",
+            "reports two routes with the same method and path",
+            "reports an invalid {param} path and an invalid where pattern",
+            "returns an empty array when there is no error"
+          ]
+        },
+        {
+          "name": "name",
+          "signature": "RouteHandle.name(_ name: String) -> RouteHandle",
+          "doc": "Names the route.",
+          "behaviors": [
+            "the route name is the group name prefix followed by name"
+          ]
+        },
+        {
+          "name": "routeMiddleware",
+          "signature": "RouteHandle.middleware(_ middleware: any Middleware) -> RouteHandle",
+          "doc": "Adds middleware to the route.",
+          "behaviors": [
+            "runs it after the group middleware, in the order added"
+          ]
+        },
+        {
+          "name": "without",
+          "signature": "RouteHandle.without(_ type: any Middleware.Type) -> RouteHandle",
+          "doc": "Removes a group middleware type from this route.",
+          "behaviors": [
+            "the route does not run middleware of that type"
+          ]
+        },
+        {
+          "name": "whereParameter",
+          "signature": "RouteHandle.whereParameter(_ name: String, matches pattern: String) -> RouteHandle",
+          "doc": "Limits a parameter with a regular expression (Laravel where).",
+          "behaviors": [
+            "the route matches only when the whole parameter matches pattern"
+          ]
+        },
+        {
+          "name": "routeAccepts",
+          "signature": "Route.accepts(_ parameters: [String: String]) -> Bool",
+          "doc": "Checks the where patterns.",
+          "behaviors": [
+            "returns false when a parameter does not match its whole pattern"
+          ]
+        },
+        {
+          "name": "parameterNames",
+          "signature": "var Route.parameterNames: [String]",
+          "doc": "The {param} names in the path.",
+          "behaviors": [
+            "returns them in path order"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "The router verbs and fluent route modifiers are one Laravel routing vocabulary."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "63237b54d195"
+    },
+    {
+      "id": "urls",
+      "layer": "core",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Generates URLs for named routes and signs and checks temporary signed URLs.",
+      "dependsOn": [
+        "routing",
+        "encryption",
+        "clock",
+        "http"
+      ],
+      "types": [
+        {
+          "name": "URLGenerator",
+          "definition": "opaque struct",
+          "doc": "Makes absolute URLs for paths and named routes, and signs them."
+        },
+        {
+          "name": "RouteURLError",
+          "definition": "enum: Error, Equatable { unknownRoute(name: String), missingParameter(route: String, parameter: String) }",
+          "doc": "A named route URL that cannot be made."
+        },
+        {
+          "name": "ValidateSignature",
+          "definition": "opaque struct: Middleware",
+          "doc": "Middleware that rejects requests with an invalid or expired signature (Laravel signed)."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeURLGenerator",
+          "signature": "URLGenerator.init(routes: [Route], baseURL: String, keys: [EncryptionKey], clock: any WallClock)",
+          "doc": "A generator for a route table.",
+          "behaviors": [
+            "signs with the first key and accepts signatures of every key"
+          ]
+        },
+        {
+          "name": "to",
+          "signature": "URLGenerator.to(_ path: String) -> String",
+          "doc": "An absolute URL for a path.",
+          "behaviors": [
+            "joins baseURL and path with one /",
+            "returns a path that is already absolute unchanged"
+          ]
+        },
+        {
+          "name": "route",
+          "signature": "URLGenerator.route(_ name: String) throws(RouteURLError) -> String",
+          "doc": "The URL of a named route without parameters.",
+          "behaviors": [
+            "fails with unknownRoute for an unknown name",
+            "fails with missingParameter when the route has parameters"
+          ],
+          "throws": [
+            "RouteURLError"
+          ]
+        },
+        {
+          "name": "routeWithParameters",
+          "signature": "URLGenerator.route(_ name: String, _ parameters: [String: String]) throws(RouteURLError) -> String",
+          "doc": "The URL of a named route.",
+          "behaviors": [
+            "puts the percent-encoded values into the {param} parts",
+            "adds the other parameters as a query string sorted by key",
+            "fails with missingParameter when a path parameter is missing"
+          ],
+          "throws": [
+            "RouteURLError"
+          ]
+        },
+        {
+          "name": "signedRoute",
+          "signature": "URLGenerator.signedRoute(_ name: String, _ parameters: [String: String]) throws(RouteURLError) -> String",
+          "doc": "A signed URL of a named route.",
+          "behaviors": [
+            "adds signature = HMAC-SHA256 of the URL with its query sorted by key, keyed by the APP_KEY text, as Laravel does"
+          ],
+          "throws": [
+            "RouteURLError"
+          ]
+        },
+        {
+          "name": "temporarySignedRoute",
+          "signature": "URLGenerator.temporarySignedRoute(_ name: String, expiresAt: Date, _ parameters: [String: String]) throws(RouteURLError) -> String",
+          "doc": "A signed URL that expires.",
+          "behaviors": [
+            "adds expires as a Unix timestamp before it signs"
+          ],
+          "throws": [
+            "RouteURLError"
+          ]
+        },
+        {
+          "name": "hasValidSignature",
+          "signature": "URLGenerator.hasValidSignature(_ request: Request) -> Bool",
+          "doc": "Checks the signature of a request.",
+          "behaviors": [
+            "returns true for a URL that Laravel or signedRoute signed with one of the keys",
+            "returns false when the URL or a parameter changed",
+            "returns false when expires is before clock.now()"
+          ]
+        },
+        {
+          "name": "requestURLs",
+          "signature": "var Request.urls: URLGenerator",
+          "doc": "The URL generator of the app.",
+          "behaviors": [
+            "returns the URLGenerator in request.services"
+          ]
+        },
+        {
+          "name": "makeValidateSignature",
+          "signature": "ValidateSignature.init()",
+          "doc": "The signed-URL middleware.",
+          "behaviors": [
+            "uses the URLGenerator in request.services"
+          ]
+        },
+        {
+          "name": "validateSignature",
+          "signature": "ValidateSignature.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Rejects requests without a valid signature.",
+          "behaviors": [
+            "calls next for a valid signature",
+            "throws HTTPError 403 \"Invalid signature.\" otherwise"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "URL generation and signed URLs share the route table and key; Laravel keeps them in one UrlGenerator."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "44e23700b74e"
+    },
+    {
+      "id": "middleware",
+      "layer": "http",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Provides the default global middleware (security headers, trusted hosts and proxies, CORS, method spoofing, trim strings, empty strings to nil).",
+      "dependsOn": [
+        "http",
+        "config"
+      ],
+      "packages": [],
+      "types": [
+        {
+          "name": "SecurityHeaders",
+          "definition": "opaque struct: Middleware",
+          "doc": "Adds safe default security headers."
+        },
+        {
+          "name": "TrustProxies",
+          "definition": "opaque struct: Middleware",
+          "doc": "Uses the X-Forwarded-* headers of trusted proxies."
+        },
+        {
+          "name": "TrustHosts",
+          "definition": "opaque struct: Middleware",
+          "doc": "Rejects requests for hosts that the app does not serve."
+        },
+        {
+          "name": "HandleCors",
+          "definition": "opaque struct: Middleware",
+          "doc": "Answers CORS preflight requests and adds CORS headers."
+        },
+        {
+          "name": "SpoofMethod",
+          "definition": "opaque struct: Middleware",
+          "doc": "Lets an HTML form send PUT, PATCH and DELETE."
+        },
+        {
+          "name": "TrimStrings",
+          "definition": "opaque struct: Middleware",
+          "doc": "Trims the string input values."
+        },
+        {
+          "name": "ConvertEmptyStringsToNull",
+          "definition": "opaque struct: Middleware",
+          "doc": "Changes empty string input values to null."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeSecurityHeaders",
+          "signature": "SecurityHeaders.init()",
+          "doc": "The security headers middleware.",
+          "behaviors": [
+            "has no settings"
+          ]
+        },
+        {
+          "name": "securityHeaders",
+          "signature": "SecurityHeaders.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Adds the headers.",
+          "behaviors": [
+            "adds X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN and Referrer-Policy: strict-origin-when-cross-origin",
+            "keeps a header that the handler already set"
+          ]
+        },
+        {
+          "name": "makeTrustProxies",
+          "signature": "TrustProxies.init(proxies: [String])",
+          "doc": "Trusts proxies by IP address, CIDR range or \"*\".",
+          "behaviors": [
+            "trusts no proxy with an empty list"
+          ]
+        },
+        {
+          "name": "trustProxies",
+          "signature": "TrustProxies.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Applies forwarded values from a trusted proxy.",
+          "behaviors": [
+            "sets scheme, host and remoteAddress from X-Forwarded-Proto, X-Forwarded-Host and the first X-Forwarded-For address when remoteAddress is trusted",
+            "ignores the X-Forwarded-* headers from other addresses"
+          ]
+        },
+        {
+          "name": "makeTrustHosts",
+          "signature": "TrustHosts.init(hosts: [String])",
+          "doc": "Trusts these host names; \"*.example.com\" also matches subdomains.",
+          "behaviors": [
+            "allows all hosts with an empty list"
+          ]
+        },
+        {
+          "name": "trustHosts",
+          "signature": "TrustHosts.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Checks the Host.",
+          "behaviors": [
+            "calls next when the host without its port matches",
+            "throws HTTPError 400 \"Invalid host.\" otherwise"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        },
+        {
+          "name": "makeHandleCors",
+          "signature": "HandleCors.init(config: CorsConfig)",
+          "doc": "CORS with Laravel's config/cors.php settings.",
+          "behaviors": [
+            "applies only to paths that match config.paths (\"api/*\")"
+          ]
+        },
+        {
+          "name": "handleCors",
+          "signature": "HandleCors.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Adds CORS headers.",
+          "behaviors": [
+            "answers an OPTIONS request with Origin and Access-Control-Request-Method on a matching path with 204 and the allow headers, without calling next",
+            "adds Access-Control-Allow-Origin (and Allow-Credentials when supportsCredentials) to responses for an allowed Origin",
+            "leaves requests to other paths and requests without Origin unchanged"
+          ]
+        },
+        {
+          "name": "makeSpoofMethod",
+          "signature": "SpoofMethod.init()",
+          "doc": "The method spoofing middleware.",
+          "behaviors": [
+            "has no settings"
+          ]
+        },
+        {
+          "name": "spoofMethod",
+          "signature": "SpoofMethod.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Changes the method of a form POST.",
+          "behaviors": [
+            "changes a POST to the PUT, PATCH or DELETE in the _method input or the X-HTTP-Method-Override header",
+            "ignores other values and requests that are not POST"
+          ]
+        },
+        {
+          "name": "makeTrimStrings",
+          "signature": "TrimStrings.init(except: [String])",
+          "doc": "Trims all input strings except the given fields.",
+          "behaviors": [
+            "the kernel passes password, password_confirmation and current_password, as Laravel does"
+          ]
+        },
+        {
+          "name": "trimStrings",
+          "signature": "TrimStrings.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Trims the input.",
+          "behaviors": [
+            "trims white space at both ends of each string value, also in nested arrays and objects",
+            "does not change the fields in except"
+          ]
+        },
+        {
+          "name": "makeConvertEmptyStringsToNull",
+          "signature": "ConvertEmptyStringsToNull.init()",
+          "doc": "The empty string middleware.",
+          "behaviors": [
+            "has no settings"
+          ]
+        },
+        {
+          "name": "convertEmptyStrings",
+          "signature": "ConvertEmptyStringsToNull.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Converts empty strings.",
+          "behaviors": [
+            "changes each empty string value in the input to null, also in nested arrays and objects"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "Seven small middleware types, each with only init and handle; they form Laravel's default global group."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "f1d155dcdaec"
+    },
+    {
+      "id": "web-middleware",
+      "layer": "http",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Provides the web group middleware: encrypted cookies in Laravel's v2 format, the session start and save, and CSRF checks.",
+      "dependsOn": [
+        "http",
+        "config",
+        "session",
+        "encryption",
+        "clock"
+      ],
+      "types": [
+        {
+          "name": "EncryptCookies",
+          "definition": "opaque struct: Middleware",
+          "doc": "Decrypts request cookies and encrypts response cookies in Laravel's format."
+        },
+        {
+          "name": "StartSession",
+          "definition": "opaque struct: Middleware",
+          "doc": "Loads the session before the handler and saves it after."
+        },
+        {
+          "name": "ValidateCSRFToken",
+          "definition": "opaque struct: Middleware",
+          "doc": "Rejects cross-site form posts."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeEncryptCookies",
+          "signature": "EncryptCookies.init(encrypter: Encrypter, except: [String])",
+          "doc": "Cookie encryption for all cookies except the given names.",
+          "behaviors": [
+            "never encrypts the names in except"
+          ]
+        },
+        {
+          "name": "encryptCookies",
+          "signature": "EncryptCookies.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Decrypts and encrypts cookies.",
+          "behaviors": [
+            "replaces each request cookie by its decrypted value when the payload decrypts and starts with the Laravel v2 prefix: hex HMAC-SHA1 of name + \"v2\" with the key bytes, then |",
+            "removes request cookies that do not decrypt or have a wrong prefix",
+            "encrypts each response cookie value as encryptString(prefix + value), so Laravel can read it"
+          ]
+        },
+        {
+          "name": "makeStartSession",
+          "signature": "StartSession.init(store: any SessionStore, config: SessionConfig, clock: any WallClock)",
+          "doc": "The session middleware.",
+          "behaviors": [
+            "uses config.cookie as the cookie name"
+          ]
+        },
+        {
+          "name": "startSession",
+          "signature": "StartSession.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Runs the handler with a session.",
+          "behaviors": [
+            "reads the record with the cookie value as the token and attaches a Session (a new one when there is no valid record)",
+            "puts the response flash values into the session as flash data",
+            "saves the record with expiresAt = clock.now() + config.lifetime minutes and queues the session cookie with the token and the config path, domain, secure, httpOnly and sameSite",
+            "makes a browser-session cookie (no expiry) when config.expireOnClose is true",
+            "also saves the session when next throws, then throws the error again"
+          ]
+        },
+        {
+          "name": "makeValidateCSRFToken",
+          "signature": "ValidateCSRFToken.init(encrypter: Encrypter, except: [String])",
+          "doc": "CSRF protection, except for the given path patterns (\"webhooks/*\").",
+          "behaviors": [
+            "matches except against the path without the first /"
+          ]
+        },
+        {
+          "name": "validateCSRF",
+          "signature": "ValidateCSRFToken.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Checks the CSRF token.",
+          "behaviors": [
+            "calls next for GET, HEAD and OPTIONS requests, for paths in except, and when Sec-Fetch-Site is same-origin",
+            "calls next when the _token input, the X-CSRF-TOKEN header or the decrypted X-XSRF-TOKEN header equals the session token (constant-time compare)",
+            "throws HTTPError 419 \"CSRF token mismatch.\" otherwise",
+            "queues an XSRF-TOKEN cookie with the session token that JavaScript can read (httpOnly false)"
+          ],
+          "throws": [
+            "HTTPError"
+          ]
+        }
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "f7eeadd44f39"
+    },
+    {
+      "id": "error-handling",
+      "layer": "http",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Turns errors into responses (JSON or an error view, a redirect back with errors and old input for validation), hides 5xx details when debug is off, and reports errors to the log.",
+      "dependsOn": [
+        "http",
+        "config",
+        "session",
+        "validation",
+        "views"
+      ],
+      "packages": [
+        "github.com/apple/swift-log"
+      ],
+      "types": [
+        {
+          "name": "ErrorRenderer",
+          "definition": "@Sendable (_ error: any Error, _ request: Request) async -> Response?",
+          "doc": "A custom error renderer from an app or a package. It returns nil for errors it does not handle."
+        },
+        {
+          "name": "HandleErrors",
+          "definition": "opaque struct: Middleware",
+          "doc": "Turns errors into responses and reports them."
+        }
+      ],
+      "api": [
+        {
+          "name": "makeHandleErrors",
+          "signature": "HandleErrors.init(debug: Bool, logger: Logger, views: (any ViewEngine)?, renderers: [ErrorRenderer])",
+          "doc": "The error handler.",
+          "behaviors": [
+            "tries renderers in order before the built-in rules"
+          ]
+        },
+        {
+          "name": "handleErrors",
+          "signature": "HandleErrors.handle(_ request: Request, next: Next) async throws -> Response",
+          "doc": "Calls next and turns a thrown error into a response.",
+          "behaviors": [
+            "returns the response of next unchanged when next does not throw",
+            "returns render(error, request) when next throws"
+          ]
+        },
+        {
+          "name": "renderError",
+          "signature": "HandleErrors.render(_ error: any Error, request: Request) async -> Response",
+          "doc": "Turns one error into a response.",
+          "behaviors": [
+            "returns the first non-nil result of the custom renderers",
+            "for ValidationError and a request that expects JSON, returns 422 with {\"message\": first message (and N more errors), \"errors\": {field: [messages]}}",
+            "for ValidationError on other requests, flashes the errors to the default bag and the input without password fields, and redirects back",
+            "for HTTPError, uses its status, headers and message (the reason phrase when empty): JSON {\"message\": \u2026} or the view errors.<status>, then errors.4xx or errors.5xx, then a built-in HTML page",
+            "for other errors, returns status 500 and shows the error description only when debug is true (\"Server Error\" otherwise)"
+          ]
+        },
+        {
+          "name": "reportError",
+          "signature": "HandleErrors.report(_ error: any Error, request: Request)",
+          "doc": "Logs an error.",
+          "behaviors": [
+            "logs errors that are not HTTPError or ValidationError, and HTTPError with a 5xx status, at level error with the method and path",
+            "does not log ValidationError and 4xx HTTPError"
+          ]
+        }
+      ],
+      "invariants": [
+        "render never throws: an error in an error view gives the built-in HTML page."
+      ],
+      "approvedAt": "2026-12-13",
+      "approvedHash": "50a0f7d5f1ea"
+    },
+    {
+      "id": "console",
+      "layer": "kernel",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Parses command lines and runs registered commands with arguments, options and formatted output.",
+      "dependsOn": [],
+      "notes": "Built-in commands that need the app (serve, route:list, key:generate) live in kernel.",
+      "types": [
+        {
+          "name": "CommandInput",
+          "definition": "opaque struct",
+          "doc": "The parsed arguments and options of one command call."
+        },
+        {
+          "name": "CommandOutput",
+          "definition": "opaque struct",
+          "doc": "Writes command output, with ANSI colors when enabled."
+        },
+        {
+          "name": "Command",
+          "definition": "protocol { var signature: String { get }; var description: String { get }; func run(_ input: CommandInput, _ output: CommandOutput) async throws -> Int32 }",
+          "doc": "A console command. signature uses Laravel syntax: \"mail:send {user} {--queue=} {--force}\"."
+        },
+        {
+          "name": "CommandError",
+          "definition": "enum: Error, Equatable { unknownCommand(String), missingArgument(String), unknownOption(String), invalidSignature(String) }",
+          "doc": "A command line that does not match a command."
+        },
+        {
+          "name": "Console",
+          "definition": "opaque struct",
+          "doc": "Finds and runs the registered commands."
+        }
+      ],
+      "api": [
+        {
+          "name": "parseInput",
+          "signature": "static CommandInput.parse(signature: String, arguments: [String]) throws(CommandError) -> CommandInput",
+          "doc": "Parses arguments against a signature.",
+          "behaviors": [
+            "assigns positional arguments in the order of {name} and {name?} in the signature",
+            "reads --flag, --option=value and --option value",
+            "fails with missingArgument for a required argument, unknownOption for an option not in the signature and invalidSignature for a malformed signature"
+          ],
+          "throws": [
+            "CommandError"
+          ]
+        },
+        {
+          "name": "argument",
+          "signature": "CommandInput.argument(_ name: String) -> String?",
+          "doc": "An argument value.",
+          "behaviors": [
+            "returns nil for an optional argument that was not given"
+          ]
+        },
+        {
+          "name": "option",
+          "signature": "CommandInput.option(_ name: String) -> String?",
+          "doc": "An option value.",
+          "behaviors": [
+            "returns the default from {--name=default} when the option was not given"
+          ]
+        },
+        {
+          "name": "flag",
+          "signature": "CommandInput.flag(_ name: String) -> Bool",
+          "doc": "A flag.",
+          "behaviors": [
+            "returns true only when --name was given"
+          ]
+        },
+        {
+          "name": "makeOutput",
+          "signature": "CommandOutput.init(ansi: Bool, write: @escaping @Sendable (String) -> Void, writeError: @escaping @Sendable (String) -> Void)",
+          "doc": "Output to two sinks.",
+          "behaviors": [
+            "sends error lines to writeError and all other lines to write"
+          ]
+        },
+        {
+          "name": "line",
+          "signature": "CommandOutput.line(_ text: String)",
+          "doc": "A plain line.",
+          "behaviors": [
+            "writes text and a newline"
+          ]
+        },
+        {
+          "name": "info",
+          "signature": "CommandOutput.info(_ text: String)",
+          "doc": "A success line.",
+          "behaviors": [
+            "writes the text in green when ansi is true"
+          ]
+        },
+        {
+          "name": "errorLine",
+          "signature": "CommandOutput.error(_ text: String)",
+          "doc": "An error line.",
+          "behaviors": [
+            "writes the text in red to writeError when ansi is true"
+          ]
+        },
+        {
+          "name": "table",
+          "signature": "CommandOutput.table(headers: [String], rows: [[String]])",
+          "doc": "A text table.",
+          "behaviors": [
+            "pads each column to its widest cell and draws a border, as Laravel does"
+          ]
+        },
+        {
+          "name": "makeConsole",
+          "signature": "Console.init(name: String, commands: [any Command])",
+          "doc": "A console with commands.",
+          "behaviors": [
+            "uses the command name (the signature text before the first space) as the key"
+          ]
+        },
+        {
+          "name": "consoleRun",
+          "signature": "Console.run(_ arguments: [String], output: CommandOutput) async -> Int32",
+          "doc": "Runs one command line.",
+          "behaviors": [
+            "runs the command named by the first argument and returns its exit code",
+            "lists the commands with their descriptions for no arguments or \"list\"",
+            "prints the signature and description for --help",
+            "prints the CommandError or the thrown error and returns 1"
+          ]
+        },
+        {
+          "name": "consoleProblems",
+          "signature": "Console.problems() -> [String]",
+          "doc": "Finds command definition errors for the startup check.",
+          "behaviors": [
+            "reports duplicate command names and invalid signatures"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "Input parsing, output and dispatch are the three parts of one small CLI; Laravel keeps them in one console component."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "be6a78583518"
+    },
+    {
+      "id": "kernel",
+      "layer": "kernel",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Builds the app from Options and packages (env, config, services, routes, middleware groups, views, commands), runs the startup checks, serves requests on Hummingbird with graceful shutdown, and runs console commands.",
+      "dependsOn": [
+        "env",
+        "config",
+        "clock",
+        "encryption",
+        "hashing",
+        "http",
+        "session",
+        "validation",
+        "views",
+        "routing",
+        "urls",
+        "middleware",
+        "web-middleware",
+        "error-handling",
+        "console"
+      ],
+      "packages": [
+        "github.com/hummingbird-project/hummingbird",
+        "github.com/swift-server/swift-service-lifecycle",
+        "github.com/apple/swift-log"
+      ],
+      "notes": "The kernel is the run-time composition: it builds framework objects from Options and Config at boot. It does not depend on leaf-views; the umbrella module laraswift sets LeafKit as the default view engine.",
+      "allowSideEffects": true,
+      "types": [
+        {
+          "name": "MiddlewareGroup",
+          "definition": "enum: String { global, web, api }",
+          "doc": "A middleware stack."
+        },
+        {
+          "name": "BootContext",
+          "definition": "struct: Sendable { config: Config, env: Env, services: Services }",
+          "doc": "What a service factory can see at boot."
+        },
+        {
+          "name": "ViewEngineFactory",
+          "definition": "@Sendable (_ directories: [String], _ cache: Bool, _ helpers: [String: ViewHelper]) -> any ViewEngine",
+          "doc": "Makes the view engine at boot."
+        },
+        {
+          "name": "Package",
+          "definition": "protocol { var name: String { get }; func register(_ registrar: Registrar) throws }",
+          "doc": "An app or a package: it registers routes, middleware, services, views, commands, error renderers and checks."
+        },
+        {
+          "name": "Options",
+          "definition": "struct: Sendable { app: any Package, packages: [any Package] = [], environment: [String: String]? = nil, envFile: String = \".env\", viewEngine: ViewEngineFactory? = nil }",
+          "doc": "How to build an app. environment nil means the process environment."
+        },
+        {
+          "name": "BootError",
+          "definition": "struct: Error, Equatable { issues: [String] }",
+          "doc": "All startup problems, reported together."
+        },
+        {
+          "name": "Registrar",
+          "definition": "opaque final class",
+          "doc": "Collects the registrations of packages and the app at boot."
+        },
+        {
+          "name": "App",
+          "definition": "opaque final class",
+          "doc": "A booted app: config, services, routes, middleware and commands."
+        }
+      ],
+      "api": [
+        {
+          "name": "webRoutes",
+          "signature": "Registrar.routes(_ body: @escaping @Sendable (Router) -> Void)",
+          "doc": "Registers web routes.",
+          "behaviors": [
+            "routes get the web middleware group"
+          ]
+        },
+        {
+          "name": "apiRoutes",
+          "signature": "Registrar.apiRoutes(_ body: @escaping @Sendable (Router) -> Void)",
+          "doc": "Registers API routes.",
+          "behaviors": [
+            "routes get the prefix /api, the name prefix api. is not added, and the api group"
+          ]
+        },
+        {
+          "name": "appendMiddleware",
+          "signature": "Registrar.append(_ middleware: any Middleware, to group: MiddlewareGroup)",
+          "doc": "Adds middleware at the end of a group.",
+          "behaviors": [
+            "runs after the middleware already in the group"
+          ]
+        },
+        {
+          "name": "prependMiddleware",
+          "signature": "Registrar.prepend(_ middleware: any Middleware, to group: MiddlewareGroup)",
+          "doc": "Adds middleware at the start of a group.",
+          "behaviors": [
+            "runs before the middleware already in the group"
+          ]
+        },
+        {
+          "name": "replaceMiddleware",
+          "signature": "Registrar.replace(_ type: any Middleware.Type, with middleware: any Middleware, in group: MiddlewareGroup)",
+          "doc": "Replaces middleware by its type.",
+          "behaviors": [
+            "keeps the position of the replaced middleware",
+            "adds a boot issue when the group has no middleware of that type"
+          ]
+        },
+        {
+          "name": "removeMiddleware",
+          "signature": "Registrar.remove(_ type: any Middleware.Type, from group: MiddlewareGroup)",
+          "doc": "Removes middleware by its type.",
+          "behaviors": [
+            "adds a boot issue when the group has no middleware of that type"
+          ]
+        },
+        {
+          "name": "service",
+          "signature": "Registrar.service<T: Sendable>(_ type: T.Type, _ make: @escaping @Sendable (BootContext) throws -> T)",
+          "doc": "Registers a service factory.",
+          "behaviors": [
+            "a later registration of the same type replaces an earlier one (fakes in tests)",
+            "factories run in registration order and see the services made before them"
+          ]
+        },
+        {
+          "name": "command",
+          "signature": "Registrar.command(_ make: @escaping @Sendable (App) -> any Command)",
+          "doc": "Registers a console command.",
+          "behaviors": [
+            "the command gets the booted app"
+          ]
+        },
+        {
+          "name": "viewHelper",
+          "signature": "Registrar.viewHelper(_ name: String, _ helper: @escaping ViewHelper)",
+          "doc": "Registers a template helper.",
+          "behaviors": [
+            "replaces a helper with the same name"
+          ]
+        },
+        {
+          "name": "viewDirectory",
+          "signature": "Registrar.viewDirectory(_ path: String)",
+          "doc": "Adds a template folder.",
+          "behaviors": [
+            "the app view folder is searched first, then these folders in registration order"
+          ]
+        },
+        {
+          "name": "share",
+          "signature": "Registrar.share(_ key: String, _ value: JSONValue)",
+          "doc": "Shares data with all views.",
+          "behaviors": [
+            "request data and shared request data win over it"
+          ]
+        },
+        {
+          "name": "errorRenderer",
+          "signature": "Registrar.errorRenderer(_ renderer: @escaping ErrorRenderer)",
+          "doc": "Registers a custom error renderer.",
+          "behaviors": [
+            "renderers run in registration order"
+          ]
+        },
+        {
+          "name": "check",
+          "signature": "Registrar.check(_ name: String, _ check: @escaping @Sendable (App) async -> [String])",
+          "doc": "Registers a startup check.",
+          "behaviors": [
+            "each returned text becomes a boot issue with the check name"
+          ]
+        },
+        {
+          "name": "boot",
+          "signature": "static App.boot(_ options: Options) async throws(BootError) -> App",
+          "doc": "Builds an app.",
+          "behaviors": [
+            "reads options.environment (or the process environment) with options.envFile, and builds Config",
+            "registers the framework services (Config, Env, WallClock, Encrypter, BcryptHasher, SessionStore, URLGenerator, Logger), then runs the package hooks, then the app hooks",
+            "sets the default groups: global (TrustProxies, TrustHosts, HandleCors, SpoofMethod, TrimStrings, ConvertEmptyStringsToNull, SecurityHeaders), web (EncryptCookies, StartSession, ValidateCSRFToken), api (empty)",
+            "registers GET /up, which returns 200 \"OK\"",
+            "collects every Env, Config, registration, route, command, service and check problem, and throws them together in one BootError"
+          ],
+          "throws": [
+            "BootError"
+          ]
+        },
+        {
+          "name": "config",
+          "signature": "var App.config: Config",
+          "doc": "The configuration.",
+          "behaviors": [
+            "returns the Config built at boot"
+          ]
+        },
+        {
+          "name": "appServices",
+          "signature": "var App.services: Services",
+          "doc": "The services.",
+          "behaviors": [
+            "contains the App itself and every registered service"
+          ]
+        },
+        {
+          "name": "appRoutes",
+          "signature": "var App.routes: [Route]",
+          "doc": "All routes.",
+          "behaviors": [
+            "returns web routes, then API routes, then /up"
+          ]
+        },
+        {
+          "name": "handle",
+          "signature": "App.handle(_ request: Request) async -> Response",
+          "doc": "Handles one request in memory.",
+          "behaviors": [
+            "runs the global group, then the route group and route middleware without the excluded types, then the handler",
+            "renders views inside the session middleware, and turns errors into responses inside the route middleware and around the global group",
+            "sets the route parameters (percent-decoded); a GET route also answers HEAD with an empty body",
+            "returns 404 for no route (or the fallback handler) and for a where pattern that does not match, and 405 with Allow when only the method differs",
+            "never throws"
+          ]
+        },
+        {
+          "name": "serve",
+          "signature": "App.serve() async throws",
+          "doc": "Runs the HTTP server.",
+          "behaviors": [
+            "listens on config.server host and port with Hummingbird",
+            "rejects a body larger than config.server.maxBodySize with 413",
+            "calls request.finish() after the response is written",
+            "stops gracefully on SIGINT and SIGTERM through ServiceLifecycle"
+          ]
+        },
+        {
+          "name": "runCommand",
+          "signature": "App.runCommand(_ arguments: [String], output: CommandOutput) async -> Int32",
+          "doc": "Runs a console command.",
+          "behaviors": [
+            "provides serve, route:list (method, URI, name, middleware; --json) and key:generate --show next to the registered commands",
+            "returns the exit code of the command"
+          ]
+        },
+        {
+          "name": "main",
+          "signature": "static App.main(_ options: Options, arguments: [String]) async -> Int32",
+          "doc": "The entry point: the app binary is also the CLI.",
+          "behaviors": [
+            "runs key:generate before boot, so it works without APP_KEY: it writes APP_KEY=base64:\u2026 into options.envFile (replaces the line or adds it)",
+            "prints each BootError issue and returns 1 when boot fails",
+            "serves for no arguments or serve, and runs the command otherwise"
+          ]
+        },
+        {
+          "name": "requestApp",
+          "signature": "var Request.app: App",
+          "doc": "The app of a request.",
+          "behaviors": [
+            "returns the App in request.services"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "The registrar hooks are the extension surface that Options and packages share (requirements item 11), and App is the one run-time composition."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "ec9acc1d4331"
+    },
+    {
+      "id": "test-harness",
+      "layer": "kernel",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Builds an app for each test and drives it with an in-process client (cookie jar, same-origin CSRF) and chainable response asserts.",
+      "dependsOn": [
+        "kernel",
+        "http",
+        "session",
+        "views",
+        "clock"
+      ],
+      "packages": [],
+      "types": [
+        {
+          "name": "TestApp",
+          "definition": "opaque final class",
+          "doc": "An app for one test, with an in-process client that keeps cookies."
+        },
+        {
+          "name": "TestResponse",
+          "definition": "opaque struct",
+          "doc": "A response with chainable asserts."
+        },
+        {
+          "name": "TestFailure",
+          "definition": "struct: Error, Equatable, CustomStringConvertible { description: String }",
+          "doc": "A failed assert. Tests that use the harness are throwing tests."
+        }
+      ],
+      "api": [
+        {
+          "name": "bootTestApp",
+          "signature": "static TestApp.boot(_ options: Options, environment: [String: String], override: @escaping @Sendable (Registrar) throws -> Void) async throws(BootError) -> TestApp",
+          "doc": "Boots an app for a test.",
+          "behaviors": [
+            "uses APP_ENV=testing, APP_DEBUG=true, a new APP_KEY, SESSION_DRIVER=memory and no .env file, with environment on top",
+            "registers a TestClock as the WallClock",
+            "runs override after the app hooks, so it can replace services with fakes and change middleware"
+          ],
+          "throws": [
+            "BootError"
+          ]
+        },
+        {
+          "name": "testApp",
+          "signature": "var TestApp.app: App",
+          "doc": "The booted app.",
+          "behaviors": [
+            "is the app that handles the client requests"
+          ]
+        },
+        {
+          "name": "testClock",
+          "signature": "var TestApp.clock: TestClock",
+          "doc": "The clock of the app.",
+          "behaviors": [
+            "changing it changes clock.now() in the app"
+          ]
+        },
+        {
+          "name": "send",
+          "signature": "TestApp.send(_ method: HTTPRequest.Method, _ uri: String, headers: HTTPFields, body: [UInt8]) async -> TestResponse",
+          "doc": "Sends a request.",
+          "behaviors": [
+            "sends the cookies of earlier responses and keeps the cookies of this response",
+            "sends Sec-Fetch-Site: same-origin and the URL of the previous request as Referer unless headers set them"
+          ]
+        },
+        {
+          "name": "testGet",
+          "signature": "TestApp.get(_ uri: String) async -> TestResponse",
+          "doc": "Sends a GET request.",
+          "behaviors": [
+            "accepts text/html"
+          ]
+        },
+        {
+          "name": "getJSON",
+          "signature": "TestApp.getJSON(_ uri: String) async -> TestResponse",
+          "doc": "Sends a GET request that expects JSON.",
+          "behaviors": [
+            "sends Accept: application/json"
+          ]
+        },
+        {
+          "name": "postForm",
+          "signature": "TestApp.post(_ uri: String, form: [String: String]) async -> TestResponse",
+          "doc": "Sends a form POST.",
+          "behaviors": [
+            "encodes form as application/x-www-form-urlencoded"
+          ]
+        },
+        {
+          "name": "sendJSON",
+          "signature": "TestApp.json(_ method: HTTPRequest.Method, _ uri: String, _ body: JSONValue) async -> TestResponse",
+          "doc": "Sends a JSON request.",
+          "behaviors": [
+            "sends Content-Type and Accept application/json"
+          ]
+        },
+        {
+          "name": "follow",
+          "signature": "TestApp.followRedirect(_ response: TestResponse) async -> TestResponse",
+          "doc": "Follows a redirect.",
+          "behaviors": [
+            "sends a GET to the Location of response, or returns response when it is not a redirect"
+          ]
+        },
+        {
+          "name": "testResponse",
+          "signature": "var TestResponse.response: Response",
+          "doc": "The response.",
+          "behaviors": [
+            "is the response after view rendering"
+          ]
+        },
+        {
+          "name": "responseText",
+          "signature": "var TestResponse.text: String",
+          "doc": "The body as UTF-8 text.",
+          "behaviors": [
+            "decodes the body bytes"
+          ]
+        },
+        {
+          "name": "assertStatus",
+          "signature": "TestResponse.assertStatus(_ status: HTTPResponse.Status) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts the status.",
+          "behaviors": [
+            "throws TestFailure with the expected and actual status and the start of the body when they differ"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertRedirect",
+          "signature": "TestResponse.assertRedirect(to location: String) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts a redirect.",
+          "behaviors": [
+            "passes for a 3xx status with a Location that equals location or ends with it"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertSee",
+          "signature": "TestResponse.assertSee(_ text: String) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts that the body contains text.",
+          "behaviors": [
+            "HTML-escapes text before the search, as Laravel does"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertDontSee",
+          "signature": "TestResponse.assertDontSee(_ text: String) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts that the body does not contain text.",
+          "behaviors": [
+            "HTML-escapes text before the search"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertJSON",
+          "signature": "TestResponse.assertJSON(_ path: String, _ value: JSONValue) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts a JSON value by a dot path.",
+          "behaviors": [
+            "fails when the body is not JSON or the value differs"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertValidationErrors",
+          "signature": "TestResponse.assertValidationErrors(_ fields: [String]) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts validation errors in a 422 JSON body or in the flashed session errors.",
+          "behaviors": [
+            "fails when a field has no error"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertViewIs",
+          "signature": "TestResponse.assertViewIs(_ name: String) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts the rendered view.",
+          "behaviors": [
+            "fails when the response has no view payload with name"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertViewHas",
+          "signature": "TestResponse.assertViewHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts a view data value.",
+          "behaviors": [
+            "compares the value at the dot path key in the view data"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertHeader",
+          "signature": "TestResponse.assertHeader(_ name: String, _ value: String) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts a header.",
+          "behaviors": [
+            "fails when the header is missing or different"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        },
+        {
+          "name": "assertSessionHas",
+          "signature": "TestResponse.assertSessionHas(_ key: String, _ value: JSONValue) throws(TestFailure) -> TestResponse",
+          "doc": "Asserts a session value after the request.",
+          "behaviors": [
+            "reads the session that the request saved, also flash data"
+          ],
+          "throws": [
+            "TestFailure"
+          ]
+        }
+      ],
+      "acknowledge": {
+        "api-size": "A client plus Laravel's response assert vocabulary; each assert is one test helper."
+      },
+      "approvedAt": "2026-12-13",
+      "approvedHash": "4d2231be6a67"
+    },
+    {
+      "id": "laraswift",
+      "layer": "kernel",
+      "kind": "library",
+      "status": "approved",
+      "responsibility": "Re-exports the framework modules and runs an app with LeafKit as the default view engine.",
+      "dependsOn": [
+        "kernel",
+        "leaf-views",
+        "env",
+        "clock",
+        "encryption",
+        "hashing",
+        "config",
+        "http",
+        "session",
+        "validation",
+        "views",
+        "routing",
+        "urls",
+        "middleware",
+        "web-middleware",
+        "error-handling",
+        "console"
+      ],
+      "types": [],
+      "api": [
+        {
+          "name": "run",
+          "signature": "run(_ options: Options) async -> Never",
+          "doc": "Runs the app from the command line, as laravel.Run.",
+          "behaviors": [
+            "uses LeafViewEngine when options.viewEngine is nil",
+            "calls App.main with the command line arguments and exits with its code"
+          ]
+        },
+        {
+          "name": "leafEngine",
+          "signature": "leafViewEngine() -> ViewEngineFactory",
+          "doc": "The LeafKit view engine factory.",
+          "behaviors": [
+            "makes a LeafViewEngine with the directories, cache and helpers"
+          ]
+        }
+      ],
+      "notes": "Module.swift re-exports every framework module (config.options.swift.reexports), so an app needs only `import Laraswift`. The test harness is a separate product, LaraswiftTestHarness.",
+      "approvedAt": "2026-12-13",
+      "approvedHash": "585125d3575c"
+    }
+  ],
+  "libraries": [
+    {
+      "name": "github.com/hummingbird-project/hummingbird",
+      "purpose": "HTTP server, router, middleware, request context, test client (framework)",
+      "repository": "https://github.com/hummingbird-project/hummingbird",
+      "stars": 1922,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "2.29.0"
+    },
+    {
+      "name": "github.com/swift-server/swift-service-lifecycle",
+      "purpose": "startup and graceful shutdown",
+      "repository": "https://github.com/swift-server/swift-service-lifecycle",
+      "stars": 546,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "2.13.0"
+    },
+    {
+      "name": "github.com/apple/swift-log",
+      "purpose": "logging API",
+      "repository": "https://github.com/apple/swift-log",
+      "stars": 4063,
+      "scorecard": 5.9,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "1.18.0"
+    },
+    {
+      "name": "github.com/apple/swift-crypto",
+      "purpose": "Laravel-compatible encryption: AES-CBC (CryptoExtras), AES-GCM, HMAC, SHA",
+      "repository": "https://github.com/apple/swift-crypto",
+      "stars": 1748,
+      "scorecard": 5.7,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "5.2.0"
+    },
+    {
+      "name": "github.com/hummingbird-project/hummingbird-auth",
+      "purpose": "bcrypt (HummingbirdBcrypt product only), wrapped for 2y hashes",
+      "repository": "https://github.com/hummingbird-project/hummingbird-auth",
+      "stars": 53,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "2.5.0"
+    },
+    {
+      "name": "github.com/vapor/leaf-kit",
+      "purpose": "HTML view templates behind the ViewEngine port",
+      "repository": "https://github.com/vapor/leaf-kit",
+      "stars": 55,
+      "license": "MIT",
+      "checked": "2026-12-13",
+      "version": "1.14.3"
+    },
+    {
+      "name": "github.com/apple/swift-nio",
+      "purpose": "NIOThreadPool for blocking bcrypt work (already a Hummingbird dependency)",
+      "repository": "https://github.com/apple/swift-nio",
+      "stars": 8566,
+      "scorecard": 7.5,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "2.106.0"
+    },
+    {
+      "name": "github.com/apple/swift-http-types",
+      "purpose": "HTTPRequest, HTTPResponse and HTTPFields, re-exported by LaraswiftHttp (Hummingbird uses the same types)",
+      "repository": "https://github.com/apple/swift-http-types",
+      "stars": 1042,
+      "license": "Apache-2.0",
+      "checked": "2026-12-13",
+      "version": "1.8.0"
+    }
+  ],
+  "flows": [
+    {
+      "id": "boot",
+      "title": "The app boots and reports all startup problems together",
+      "steps": [
+        "boot with a valid .env: routes, services and middleware groups are ready",
+        "boot with a missing APP_KEY, an invalid SERVER_PORT and two routes with the same name",
+        "one BootError lists all three problems"
+      ],
+      "modules": [
+        "env",
+        "config",
+        "routing",
+        "kernel"
+      ]
+    },
+    {
+      "id": "web-request",
+      "title": "A browser gets an HTML page",
+      "steps": [
+        "GET / with cookies",
+        "the global and web middleware run, the session starts",
+        "the handler returns text",
+        "the response has the security headers and an encrypted session cookie"
+      ],
+      "modules": [
+        "kernel",
+        "middleware",
+        "web-middleware",
+        "session",
+        "routing",
+        "http"
+      ]
+    },
+    {
+      "id": "form-validation",
+      "title": "A form post fails validation, then passes",
+      "steps": [
+        "GET /users/create and read the CSRF token",
+        "POST /users with an invalid email: redirect back with errors and old input",
+        "GET /users/create shows the error and the old value",
+        "POST /users with valid input: redirect to users.index with a flash status",
+        "the next page shows the status once"
+      ],
+      "modules": [
+        "kernel",
+        "web-middleware",
+        "session",
+        "validation",
+        "error-handling",
+        "views",
+        "leaf-views",
+        "urls"
+      ]
+    },
+    {
+      "id": "api-request",
+      "title": "A JSON client uses the API",
+      "steps": [
+        "POST /api/users with JSON and no CSRF token",
+        "invalid input gives 422 JSON with errors",
+        "valid input gives 201 JSON",
+        "GET /api/users/{id} with a non-numeric id gives 404 JSON"
+      ],
+      "modules": [
+        "kernel",
+        "routing",
+        "validation",
+        "error-handling",
+        "http"
+      ]
+    },
+    {
+      "id": "errors",
+      "title": "Errors become safe responses",
+      "steps": [
+        "abort(403) on a web route renders errors/403",
+        "a thrown error with debug off gives 500 Server Error and is logged",
+        "the same error with debug on shows its description",
+        "an unknown path gives 404 and a wrong method gives 405"
+      ],
+      "modules": [
+        "kernel",
+        "error-handling",
+        "views",
+        "http"
+      ]
+    },
+    {
+      "id": "console-command",
+      "title": "The app binary runs commands",
+      "steps": [
+        "key:generate writes APP_KEY into .env without a booted app",
+        "route:list prints the route table",
+        "a registered app command runs with arguments and options",
+        "an unknown command prints an error and returns 1"
+      ],
+      "modules": [
+        "kernel",
+        "console",
+        "encryption"
+      ]
+    },
+    {
+      "id": "feature-test",
+      "title": "A feature test drives the app in memory",
+      "steps": [
+        "boot a TestApp with a fake service",
+        "post a form and follow the redirect",
+        "assert status, view, view data and session values",
+        "move the TestClock and see the session expire"
+      ],
+      "modules": [
+        "test-harness",
+        "kernel",
+        "session",
+        "clock"
+      ]
+    },
+    {
+      "id": "html-page",
+      "title": "An HTML page uses a layout, helpers and error views",
+      "steps": [
+        "GET /users/create renders users.create with the layout",
+        "the page has the CSRF field, old input and error messages",
+        "a link uses route(\"users.index\")",
+        "GET /missing renders errors/404 with the layout"
+      ],
+      "modules": [
+        "views",
+        "leaf-views",
+        "urls",
+        "kernel",
+        "error-handling"
+      ]
+    },
+    {
+      "id": "package",
+      "title": "A package extends the app with no core change",
+      "steps": [
+        "a package registers a route, a middleware in the web group, a view folder, a view helper, a service, a command, an error renderer and a check",
+        "the app replaces the package middleware by type",
+        "a request uses all package parts",
+        "a failing package check stops the boot"
+      ],
+      "modules": [
+        "kernel",
+        "views",
+        "routing",
+        "console"
+      ]
+    }
+  ]
+}
